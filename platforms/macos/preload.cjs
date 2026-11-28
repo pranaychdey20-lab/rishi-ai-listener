@@ -1,0 +1,22 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('margin', {
+  state: () => ipcRenderer.invoke('state'),
+  save: settings => ipcRenderer.invoke('preferences', settings),
+  apiModels: (provider, key) => ipcRenderer.invoke('api-models', provider, key),
+  signIn: provider => ipcRenderer.invoke('sign-in', provider),
+  note: () => ipcRenderer.invoke('import-note'),
+  removeNote: id => ipcRenderer.invoke('remove-note', id),
+  ask: question => ipcRenderer.invoke('ask', question),
+  screenshot: () => ipcRenderer.invoke('screenshot'),
+  recording: (phase, value) => ipcRenderer.invoke('recording', phase, value),
+  samples: samples => ipcRenderer.send('samples', samples),
+  toggle: () => ipcRenderer.send('toggle'),
+  close: () => ipcRenderer.send('hide'),
+  history: () => ipcRenderer.send('open-history'),
+  sticky: id => ipcRenderer.send('open-answer', id),
+  copy: text => ipcRenderer.send('copy', text),
+  cancel: () => ipcRenderer.send('cancel'),
+  link: url => ipcRenderer.send('link', url),
+  events: callback => ipcRenderer.on('ui', (_event, message) => callback(message))
+});

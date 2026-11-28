@@ -1,0 +1,270 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Xml.Linq;
+
+namespace Margin
+{
+    public sealed class Settings
+    {
+        public string Provider { get; set; }
+        public string CodexModel { get; set; }
+        public string ClaudeModel { get; set; }
+        public string OpenAiApiModel { get; set; }
+        public string ClaudeApiModel { get; set; }
+        public string[] OpenAiApiModels { get; set; }
+        public string[] ClaudeApiModels { get; set; }
+        public bool Search { get; set; }
+        public bool ExcludeFromCapture { get; set; }
+        public bool CommunicationsAudio { get; set; }
+        public bool IncludeMicrophone { get; set; }
+        public bool MicrophoneOnly { get; set; }
+        public bool CommunicationsMicrophone { get; set; }
+        public string TranscriptionEngine { get; set; }
+        public string AnswerPrompt { get; set; }
+        public string Theme { get; set; }
+
+        public Settings()
+        {
+            Provider = "Codex";
+            CodexModel = "gpt-6.2-sol";
+            ClaudeModel = "haiku";
+            ExcludeFromCapture = true;
+            TranscriptionEngine = "Whisper";
+            Theme = "dark";
+        }
+
+        public string Model { get { return Provider == "Claude API" ? ClaudeApiModel : Provider == "OpenAI API" ? OpenAiApiModel : Provider == "Claude" ? ClaudeModel : CodexModel; } }
+        public string[] ApiModels { get { return (Provider == "Claude API" ? ClaudeApiModels : OpenAiApiModels) ?? new string[0]; } }
+        public Settings Snapshot() { return (Settings)MemberwiseClone(); }
+    }
+
+    public sealed class Note
+    {
+        public string Id { get; set; }
+        public string Name { get; set; }
+        public string Text { get; set; }
+    }
+
+    public sealed class Answer
+    {
+        public string Id { get; set; }
+        public DateTime Created { get; set; }
+        public string Source { get; set; }
+        public string Question { get; set; }
+        public string Body { get; set; }
+        public string Provider { get; set; }
+        public string Model { get; set; }
+    }
+
+    internal sealed class Library
+    {
+        private const int MaxNoteChars = 1500000;
+        private static readonly Regex Words = new Regex(@"[\p{L}\p{N}]{2,}", RegexOptions.Compiled);
+        private static readonly HashSet<string> StopWords = new HashSet<string>(
+            ("the and of or to in at on this that with you your can explain what how why for are is was were has have does " +
+             "from their they them about could should would which when where please tell question solve answer these those").Split(' '));
+
+        public readonly string Root;
+        public readonly string Scratch;
+        public readonly string Work;
+        public readonly List<Note> Notes;
+        public readonly List<Answer> Answers;
+        public readonly Settings Preferences;
+
+        public Library(string root)
+        {
+            Root = root;
+            Scratch = Directory.CreateDirectory(Path.Combine(Root, "temp")).FullName;
+            Work = Directory.CreateDirectory(Path.Combine(Root, "provider")).FullName;
+            Directory.CreateDirectory(Path.Combine(Root, "notes"));
+            Directory.CreateDirectory(Path.Combine(Root, "answers"));
+            Preferences = Read<Settings>(Path.Combine(Root, "settings.json")) ?? new Settings();
+            if (Preferences.TranscriptionEngine == "Whisper Base") Preferences.TranscriptionEngine = "Whisper";
+            Notes = ReadAll<Note>("notes").OrderBy(n => n.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+            Answers = ReadAll<Answer>("answers").OrderByDescending(a => a.Created).ToList();
+            foreach (string path in Directory.GetFiles(Scratch))
+            {
+                try { if (File.GetLastWriteTimeUtc(path) < DateTime.UtcNow.AddDays(-1)) File.Delete(path); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        private static JavaScriptSerializer Json() { return new JavaScriptSerializer { MaxJsonLength = 16000000 }; }
+
+        private static T Read<T>(string path) where T : class
+        {
+            if (!File.Exists(path)) return null;
+            try { return Json().Deserialize<T>(File.ReadAllText(path)); }
+            catch (ArgumentException) { return null; }
+            catch (InvalidOperationException) { return null; }
+        }
+
+        private IEnumerable<T> ReadAll<T>(string folder) where T : class
+        {
+            return Directory.GetFiles(Path.Combine(Root, folder), "*.json").Select(Read<T>).Where(item => item != null);
+        }
+
+        private static void Write(string path, object value)
+        {
+            string temporary = path + ".tmp";
+            try
+            {
+                File.WriteAllText(temporary, Json().Serialize(value), new UTF8Encoding(false));
+                if (File.Exists(path)) File.Replace(temporary, path, null);
+                else File.Move(temporary, path);
+            }
+            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        }
+
+        public void SaveSettings() { Write(Path.Combine(Root, "settings.json"), Preferences); }
+
+        public void Add(Note note)
+        {
+            Write(Path.Combine(Root, "notes", note.Id + ".json"), note);
+            Notes.Add(note);
+            Notes.Sort((left, right) => StringComparer.CurrentCultureIgnoreCase.Compare(left.Name, right.Name));
+        }
+
+        public void Add(Answer answer)
+        {
+            Write(Path.Combine(Root, "answers", answer.Id + ".json"), answer);
+            Answers.Insert(0, answer);
+        }
+
+        public void Remove(Note note)
+        {
+            File.Delete(Path.Combine(Root, "notes", note.Id + ".json"));
+            Notes.Remove(note);
+        }
+
+        public void Remove(Answer answer)
+        {
+            File.Delete(Path.Combine(Root, "answers", answer.Id + ".json"));
+            Answers.Remove(answer);
+        }
+
+        public async Task<Note> ReadNote(string path, CancellationToken cancellation)
+        {
+            if (new FileInfo(path).Length > 35 * 1024 * 1024) throw new InvalidDataException("Choose a file smaller than 35 MB.");
+            string extension = Path.GetExtension(path).ToLowerInvariant();
+            string text;
+            switch (extension)
+            {
+                case ".docx":
+                case ".pptx":
+                    text = await Task.Run(() => ReadOffice(path, extension), cancellation);
+                    break;
+                case ".pdf":
+                    text = await ReadPdf(path, cancellation);
+                    break;
+                case ".txt":
+                case ".md":
+                case ".csv":
+                case ".tsv":
+                    text = await Task.Run(() => File.ReadAllText(path), cancellation);
+                    break;
+                default: throw new InvalidDataException("Choose a PDF, Word document, PowerPoint, Markdown, CSV, TSV or plain text file.");
+            }
+            text = (text ?? "").Replace("\0", "").Trim();
+            if (text.Length == 0) throw new InvalidDataException("No selectable text was found. Import a text copy if this file contains scans or images.");
+            if (text.Length > MaxNoteChars) throw new InvalidDataException("Split this file into smaller notes before importing it.");
+            return new Note { Id = Guid.NewGuid().ToString("N"), Name = Path.GetFileName(path), Text = text };
+        }
+
+        private static string ReadOffice(string path, string extension)
+        {
+            using (var input = File.OpenRead(path))
+            using (var zip = new ZipArchive(input, ZipArchiveMode.Read))
+            {
+                var parts = zip.Entries.Where(entry => extension == ".docx"
+                    ? entry.FullName == "word/document.xml"
+                    : Regex.IsMatch(entry.FullName, @"^ppt/slides/slide\d+\.xml$") || Regex.IsMatch(entry.FullName, @"^ppt/notesSlides/notesSlide\d+\.xml$"));
+                parts = parts.OrderBy(entry => SlideNumber(entry.FullName)).ThenByDescending(entry => entry.FullName, StringComparer.Ordinal);
+                var text = new StringBuilder();
+                XNamespace xmlns = extension == ".docx" ? "http://schemas.openxmlformats.org/wordprocessingml/2006/main" : "http://schemas.openxmlformats.org/drawingml/2006/main";
+                int previousSlide = 0;
+                foreach (ZipArchiveEntry part in parts)
+                {
+                    if (part.Length > 16 * 1024 * 1024) throw new InvalidDataException("This document section is too large to import.");
+                    int slide = SlideNumber(part.FullName);
+                    if (slide != previousSlide) { text.AppendLine("Slide " + slide); previousSlide = slide; }
+                    using (var stream = part.Open())
+                    {
+                        var readerSettings = new System.Xml.XmlReaderSettings { DtdProcessing = System.Xml.DtdProcessing.Prohibit, XmlResolver = null };
+                        using (var reader = System.Xml.XmlReader.Create(stream, readerSettings))
+                            foreach (XElement paragraph in XDocument.Load(reader).Descendants(xmlns + "p"))
+                                text.AppendLine(string.Concat(paragraph.Descendants(xmlns + "t").Select(run => run.Value)));
+                    }
+                    if (text.Length > MaxNoteChars) break;
+                }
+                return text.ToString();
+            }
+        }
+
+        private static int SlideNumber(string name)
+        {
+            Match number = Regex.Match(name, @"(\d+)\.xml$");
+            return number.Success ? int.Parse(number.Groups[1].Value) : 0;
+        }
+
+        private async Task<string> ReadPdf(string path, CancellationToken cancellation)
+        {
+            string python = Cli.Find("python");
+            if (python == null) throw new InvalidOperationException("PDF import needs Python with pypdf. Install it or import a text copy.");
+            string localModule = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, @"..\tools\pdf"));
+            string script = "import sys\nsys.path.insert(0, sys.argv[2])\nfrom pypdf import PdfReader\nfor i,page in enumerate(PdfReader(sys.argv[1]).pages,1):\n text=page.extract_text() or ''\n if text.strip(): print('Page '+str(i)+'\\n'+text+'\\n')";
+            var result = await Cli.Run(python, new[] { "-B", "-X", "utf8", "-c", script, path, localModule }, Work, null, cancellation);
+            if (result.Code != 0)
+            {
+                if (result.Error.Contains("No module named 'pypdf'")) throw new InvalidOperationException("Run Setup-Pdf.ps1 to download the local PDF reader.");
+                throw new InvalidDataException("PDF text could not be extracted. Check if the file opens and uses selectable text.");
+            }
+            return result.Output;
+        }
+
+        private sealed class Excerpt
+        {
+            public string Name, Text;
+            public int Offset, Score, Index;
+        }
+
+        public static string Context(Note[] notes, string question)
+        {
+            var terms = new HashSet<string>(Words.Matches(question.ToLowerInvariant()).Cast<Match>().Select(match => match.Value).Where(word => !StopWords.Contains(word)));
+            const int budget = 20000;
+            var chunks = new List<Excerpt>();
+            for (int index = 0; index < notes.Length; index++)
+            {
+                Note note = notes[index];
+                var nameWords = Words.Matches(note.Name.ToLowerInvariant()).Cast<Match>().Count(match => terms.Contains(match.Value));
+                for (int start = 0; start < note.Text.Length; start += 1700)
+                {
+                    int length = Math.Min(1940, note.Text.Length - start);
+                    string content = note.Text.Substring(start, length);
+                    int score = nameWords * 2 + Words.Matches(content.ToLowerInvariant()).Cast<Match>()
+                        .Select(match => match.Value).Distinct().Count(terms.Contains);
+                    chunks.Add(new Excerpt { Name = note.Name, Text = content, Offset = start, Index = index, Score = score });
+                }
+            }
+            var selected = new List<Excerpt>();
+            int used = 0;
+            foreach (Excerpt chunk in chunks.OrderByDescending(c => c.Score).ThenBy(c => c.Offset))
+            {
+                if (used + chunk.Text.Length + chunk.Name.Length + 30 > budget) continue;
+                selected.Add(chunk);
+                used += chunk.Text.Length + chunk.Name.Length + 30;
+            }
+            return string.Join("\n\n", selected.OrderBy(c => c.Index).ThenBy(c => c.Offset)
+                .Select(c => "[" + c.Name + " · excerpt " + (c.Offset / 1700 + 1) + "]\n" + c.Text));
+        }
+    }
+}

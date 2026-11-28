@@ -1,0 +1,28 @@
+{
+  "dark": {
+    "Paper": "#1D1819", "Surface": "#302629", "Field": "#201A1B",
+    "Ink": "#F7EFEC", "Secondary": "#CBB6B2", "Edge": "#544246",
+    "Accent": "#F8BDA4", "AccentInk": "#39231E", "AccentSoft": "#473638",
+    "Night": ["#372C2E", "#251E20"], "NightLight": "#DECAC7",
+    "NightSelected": ["#624742", "#423133"], "Header": "#33292B",
+    "Note": ["#433338", "#251E20", "#1F191B"],
+    "Signal": ["#FFE2C4", "#F5A58B", "#D5807F"],
+    "Copper": ["#D8AB91", "#BA7D72"], "Ready": "#7ACB94",
+    "ListenerFill": ["#302322", "#21191C"], "ListenerStroke": "#FBC6A9", "ListenerText": "#FFC4A2",
+    "ListenerWave": ["#FFEDCE", "#FFC49C", "#F28C7F"], "ListenerRose": ["#FFD2C1", "#F99894", "#E47380"],
+    "TranscriptFill": ["#4C3D3C", "#31272B"], "TranscriptStroke": "#826762"
+  },
+  "light": {
+    "Paper": "#FFF7EF", "Surface": "#F9ECE3", "Field": "#FFFBF7",
+    "Ink": "#352420", "Secondary": "#71544B", "Edge": "#D7B9AD",
+    "Accent": "#914635", "AccentInk": "#311B14", "AccentSoft": "#F2D8CB",
+    "Night": ["#F7E7DC", "#F1DCD0"], "NightLight": "#594038",
+    "NightSelected": ["#F1CEBB", "#EAC4B5"], "Header": "#F3DFD4",
+    "Note": ["#FFF8EF", "#F9EAE0", "#F4E1D6"],
+    "Signal": ["#E38E63", "#C56A50", "#974B3F"],
+    "Copper": ["#EFBC9E", "#D99C8A"], "Ready": "#296B47",
+    "ListenerFill": ["#FFF7EC", "#F3E0D6"], "ListenerStroke": "#A45A44", "ListenerText": "#873F31",
+    "ListenerWave": ["#E58E60", "#C46649", "#9D4639"], "ListenerRose": ["#DE8278", "#BA5D5F", "#954350"],
+    "TranscriptFill": ["#FFF7ED", "#F3DDD2"], "TranscriptStroke": "#CCA296"
+  }
+}

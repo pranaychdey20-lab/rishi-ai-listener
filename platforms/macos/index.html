@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; worker-src 'self'; media-src 'self' blob:; base-uri 'none'; form-action 'none'">
+  <title>Rishi</title>
+  <link rel="stylesheet" href="shared/answer-view/katex/katex.min.css">
+  <link rel="stylesheet" href="shared/answer-view/answer.css">
+  <link rel="stylesheet" href="ui.css">
+  <script defer src="shared/answer-view/markdown-it.min.js"></script>
+  <script defer src="shared/answer-view/katex/katex.min.js"></script>
+  <script defer src="shared/answer-view/answer.js"></script>
+  <script defer src="ui.js"></script>
+</head>
+<body>
+  <template id="main">
+    <header class="titlebar">
+      <div class="brand"><span class="mark" aria-hidden="true"></span>Rishi</div>
+      <span class="ready" data-status>Ready</span>
+    </header>
+    <aside>
+      <nav aria-label="Rishi">
+        <button data-page="listen" aria-current="page"><span data-icon="mic"></span>Listen</button>
+        <button data-page="notes"><span data-icon="notes"></span>Lecture notes</button>
+        <button data-page="answers"><span data-icon="answers"></span>Answers</button>
+        <button data-page="settings"><span data-icon="settings"></span>Settings</button>
+      </nav>
+      <span class="ready" data-status>Ready</span>
+    </aside>
+    <main class="workspace">
+      <p class="notice" role="status" hidden></p>
+      <section data-view="listen">
+        <div class="mark hero" aria-hidden="true"></div>
+        <h1>Ask Rishi</h1>
+        <p class="subtitle">Type a question or capture it from audio or your screen.</p>
+        <form class="card composer">
+          <label for="question">Your question</label>
+          <textarea id="question" rows="3" placeholder="Type your question here…" maxlength="30000"></textarea>
+          <div class="compose-footer"><span class="provider"></span><button type="submit" class="primary pill">Ask <span aria-hidden="true">→</span></button></div>
+        </form>
+        <div class="cards">
+          <section class="card capture">
+            <header><span class="badge" data-icon="mic"></span><h2>Listen</h2><kbd>⌥ Space</kbd></header>
+            <p>Tap again to stop and answer.</p>
+            <button id="listen-button" class="pill highlighted"><span class="mark" aria-hidden="true"></span><span>Start listening</span></button>
+          </section>
+          <section class="card capture">
+            <header><span class="badge" data-icon="screen"></span><h2>Screenshot</h2><kbd>⌥ ⇧ Space</kbd></header>
+            <p>Read the question on the active display.</p>
+            <button id="screen-button" class="pill"><span data-icon="screen"></span>Read screen</button>
+          </section>
+        </div>
+        <label class="card source"><span data-icon="mic"></span>Audio source
+          <select data-setting="audio"><option value="system">Mac audio only</option><option value="microphone">Microphone only</option><option value="both">Mac audio and microphone</option></select>
+        </label>
+        <button class="notes-link" data-page="notes"><span data-icon="notes"></span><span class="note-count">Add lecture notes to give your answers context.</span></button>
+      </section>
+      <section data-view="notes" hidden>
+        <h1>Lecture notes</h1>
+        <p class="subtitle">Use your notes as context for future questions.</p>
+        <button id="import" class="primary">Import files</button>
+        <div id="notes-list" class="section-list"></div>
+      </section>
+      <section data-view="answers" hidden>
+        <h1>Answers</h1>
+        <p class="subtitle">Open a previous answer, copy it, or show it as a sticky note.</p>
+        <div class="answer-layout"><div id="answer-list"></div>
+          <article id="history-detail" class="card" hidden>
+            <div class="answer-content" id="history-body"></div>
+            <div class="answer-actions"><button id="history-copy">Copy</button><button id="history-sticky">Open sticky note</button></div>
+          </article>
+        </div>
+      </section>
+      <section data-view="settings" hidden>
+        <h1>Settings</h1>
+        <p class="subtitle">Choose how Rishi looks, listens, and answers.</p>
+        <label class="card setting">Appearance <select data-setting="theme"><option value="dark">Dark</option><option value="light">Light</option></select></label>
+        <form id="prompt-form" class="card composer">
+          <label for="prompt">Answer prompt</label>
+          <textarea id="prompt" rows="4" maxlength="6000" placeholder="Use simple Indian English. Keep the technical terms needed for the topic."></textarea>
+          <button class="primary" type="submit">Save prompt</button>
+        </form>
+        <label class="card setting">Provider <select data-setting="provider"><option>Codex</option><option>Claude</option><option>OpenAI API</option><option>Claude API</option></select></label>
+        <label class="card setting">Model <input id="model" maxlength="150" placeholder="CLI default" list="models"><datalist id="models"></datalist><select id="api-model" hidden></select></label>
+        <div class="card setting" id="api-account" hidden><label>API key <input id="api-key" type="password" autocomplete="off" maxlength="512" placeholder="Blank refreshes the saved key"></label><button id="fetch-models">Fetch models</button></div>
+        <div class="card setting" id="cli-account"><span>CLI account</span><button id="sign-in">Sign in to ChatGPT</button></div>
+        <label class="card setting">Transcription <select data-setting="engine"><option value="Sherpa">Sherpa-ONNX · Nemotron</option><option value="Whisper">Whisper Turbo</option></select></label>
+        <label class="card setting">Enable web search <input type="checkbox" data-setting="search"></label>
+        <label class="card setting overlays"><span>Show floating windows<small>Some macOS screen-sharing apps can capture these windows.</small></span><input type="checkbox" data-setting="overlays"></label>
+      </section>
+    </main>
+  </template>
+  <template id="listener">
+    <section class="listener">
+      <div class="wave" aria-hidden="true"></div>
+      <button id="stop" class="caption" type="button" aria-label="Stop listening"><i aria-hidden="true"></i>Listening</button>
+    </section>
+  </template>
+  <template id="transcript">
+    <section class="transcript" aria-label="Live transcript">
+      <header><span class="mark" aria-hidden="true"></span>Live transcript</header>
+      <p class="transcript-words">Waiting for speech…</p>
+    </section>
+  </template>
+  <template id="sticky">
+    <section class="sticky">
+      <header><strong>✧ &nbsp; Rishi</strong><span class="answer-status">Answer</span><button aria-label="Close answer" id="close">×</button></header>
+      <article class="answer-content"></article>
+      <footer><button id="cancel" hidden>Cancel</button><button id="copy">Copy</button><button id="history">Open Answers</button></footer>
+    </section>
+  </template>
+</body>
+</html>

@@ -1,0 +1,30 @@
+# Build output and local runtime
+/build/
+/.work/
+/Windows/
+/macOS/
+/data/
+/tools/
+*.tmp
+*.partial
+*.download
+
+# Credentials and secrets
+*.bin
+*.bin.json
+*.pem
+*.key
+*.pfx
+.env
+.env.*
+credentials/
+auth.json
+secrets*
+
+# Dependencies and editor/tooling state
+node_modules/
+.claude/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

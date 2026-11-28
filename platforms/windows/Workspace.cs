@@ -1,0 +1,831 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using Microsoft.Win32;
+
+namespace Margin
+{
+    internal sealed class Workspace : Window
+    {
+        private readonly Library library;
+        private readonly Desktop desktop;
+        private readonly Dictionary<string, Button> tabs = new Dictionary<string, Button>();
+        private readonly ContentControl page = new ContentControl();
+        private readonly TextBlock sidebarStatus, headerStatus;
+        private string currentPage = "Listen", draft = "", importStatus = "";
+        private string[] codexModels = { "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6-luna" };
+        private Button listenButton, screenshotButton, askButton, reopenButton;
+        private ComboBox modelPicker;
+        private TextBox questionInput;
+        private TextBlock captureStatus;
+        private TextBlock listenButtonCaption;
+        private Answer selectedAnswer;
+        private bool updatingModels, importing;
+
+        public Workspace(Desktop desktop, Library library)
+        {
+            this.desktop = desktop;
+            this.library = library;
+            Title = "Rishi";
+            Width = 1100;
+            Height = 758;
+            MinWidth = 730;
+            MinHeight = 530;
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            View.ConfigureWindow(this, true);
+            SourceInitialized += (sender, args) =>
+            {
+                var area = View.WorkArea(this);
+                Width = Math.Max(MinWidth, Math.Min(Width, area.Width - 28));
+                Height = Math.Max(MinHeight, Math.Min(Height, area.Height - 28));
+            };
+            var root = View.Layout(new GridLength(52), View.Fill);
+            root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(224) });
+            root.ColumnDefinitions.Add(new ColumnDefinition { Width = View.Fill });
+
+            var rail = View.Paint(View.Layout(View.Fill, View.Auto), Panel.BackgroundProperty, "Night");
+            var navigation = new StackPanel { Margin = new Thickness(13, 17, 13, 12), VerticalAlignment = VerticalAlignment.Top };
+            var glyphs = new[] { "\uE720", "\uE82D", "\uE8BD", "\uE713" };
+            var destinations = new[] { "Listen", "Lecture notes", "Answers", "Settings" };
+            for (int index = 0; index < destinations.Length; index++)
+            {
+                string destination = destinations[index];
+                var button = View.Button(destination, () => Navigate(destination), "Quiet");
+                var item = new StackPanel { Orientation = Orientation.Horizontal };
+                var glyph = View.Text(glyphs[index], 15, "Accent");
+                glyph.FontFamily = new System.Windows.Media.FontFamily("Segoe MDL2 Assets");
+                glyph.Width = 26;
+                glyph.VerticalAlignment = VerticalAlignment.Center;
+                item.Children.Add(glyph);
+                item.Children.Add(new TextBlock { Text = destination, VerticalAlignment = VerticalAlignment.Center });
+                button.Content = item;
+                AutomationProperties.SetName(button, destination);
+                button.HorizontalContentAlignment = HorizontalAlignment.Left;
+                button.Padding = new Thickness(16, 9, 8, 9);
+                button.Margin = new Thickness(0, 0, 0, 4);
+                button.MinHeight = 44;
+                tabs.Add(destination, button);
+                navigation.Children.Add(button);
+            }
+            navigation.Children.Add(View.Paint(new Border { Height = 1, Margin = new Thickness(3, 10, 3, 0) }, Border.BackgroundProperty, "Edge"));
+            View.Put(rail, navigation);
+            View.Put(rail, StatusLine(out sidebarStatus, new Thickness(22, 0, 14, 23)), 1);
+            View.Put(root, Divider(rail, new Thickness(0, 0, 1, 0)), 1);
+
+            var railHeader = View.Paint(new Border(), Border.BackgroundProperty, "Header");
+            View.Draggable(this, railHeader);
+            View.Put(root, Divider(railHeader, new Thickness(0, 0, 1, 1)));
+            var titleBar = View.Paint(new DockPanel { LastChildFill = true }, Panel.BackgroundProperty, "Header");
+            var close = CaptionButton("Close to tray", "M 3,3 L 13,13 M 13,3 L 3,13", () => Hide());
+            var maximize = CaptionButton("Maximize", "M 3,3 H 13 V 13 H 3 Z", () => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized);
+            var minimize = CaptionButton("Minimize to tray", "M 3,8 H 13", () => Hide());
+            StateChanged += (sender, args) =>
+            {
+                bool restored = WindowState == WindowState.Maximized;
+                ((System.Windows.Shapes.Path)maximize.Content).Data = Geometry.Parse(restored
+                    ? "M 5,5 V 2 H 14 V 11 H 11 M 2,5 H 11 V 14 H 2 Z" : "M 3,3 H 13 V 13 H 3 Z");
+                AutomationProperties.SetName(maximize, restored ? "Restore" : "Maximize");
+            };
+            foreach (var button in new[] { close, maximize, minimize })
+            {
+                DockPanel.SetDock(button, Dock.Right);
+                titleBar.Children.Add(button);
+            }
+            var status = StatusLine(out headerStatus, new Thickness(12, 0, 13, 0));
+            DockPanel.SetDock(status, Dock.Right);
+            titleBar.Children.Add(status);
+            var brand = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(23, 0, 0, 0), Background = Brushes.Transparent };
+            brand.Children.Add(Mark());
+            var name = View.Text("Rishi", 22, "Ink", true);
+            name.VerticalAlignment = VerticalAlignment.Center;
+            name.Margin = new Thickness(9, 0, 0, 0);
+            brand.Children.Add(name);
+            titleBar.Children.Add(brand);
+            View.Draggable(this, brand);
+            View.Put(root, Divider(titleBar, new Thickness(0, 0, 0, 1)), 0, 1);
+            page.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            page.VerticalContentAlignment = VerticalAlignment.Stretch;
+            View.Put(root, page, 1, 1);
+            Content = View.Frame(root, "Paper");
+            Closing += (sender, args) => { if (!desktop.Exiting) { args.Cancel = true; Hide(); } };
+            PreviewKeyDown += (sender, args) => { if (args.Key == Key.Escape) Hide(); };
+            Navigate(currentPage);
+            LoadModels();
+        }
+
+        private static Button CaptionButton(string name, string geometry, Action click)
+        {
+            var icon = View.Paint(new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse(geometry), Width = 16, Height = 16, StrokeThickness = 1.25,
+                StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round
+            }, System.Windows.Shapes.Shape.StrokeProperty, "Ink");
+            var button = View.Button("", click, "CaptionControl");
+            button.Content = icon;
+            button.Tag = name == "Close to tray" ? "close" : "";
+            AutomationProperties.SetName(button, name);
+            return button;
+        }
+
+        private static Border Divider(UIElement content, Thickness thickness)
+        {
+            return View.Paint(new Border { Child = content, BorderThickness = thickness }, Border.BorderBrushProperty, "Edge");
+        }
+
+        private static StackPanel StatusLine(out TextBlock label, Thickness margin)
+        {
+            var line = new StackPanel { Orientation = Orientation.Horizontal, Margin = margin, VerticalAlignment = VerticalAlignment.Center };
+            line.Children.Add(View.Paint(new System.Windows.Shapes.Ellipse { Width = 7, Height = 7, Margin = new Thickness(0, 0, 7, 0) },
+                System.Windows.Shapes.Shape.FillProperty, "Ready"));
+            label = View.Text("Ready", 11, "NightLight");
+            line.Children.Add(label);
+            return line;
+        }
+
+        private static StackPanel Mark()
+        {
+            var mark = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left };
+            foreach (int height in new[] { 8, 15, 22, 14, 8 })
+                mark.Children.Add(View.Paint(new Border { Height = height, Width = 3, Margin = new Thickness(0, 0, 3, 0), CornerRadius = new CornerRadius(1.5), VerticalAlignment = VerticalAlignment.Center }, Border.BackgroundProperty, "Signal"));
+            return mark;
+        }
+
+        private async void LoadModels()
+        {
+            using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8)))
+            {
+                try
+                {
+                    string[] available = await Providers.CodexModels(library.Work, timeout.Token);
+                    if (available.Length > 0 && !desktop.Exiting)
+                    {
+                        codexModels = available;
+                        if (modelPicker != null && !modelPicker.IsKeyboardFocusWithin) FillModels();
+                    }
+                }
+                catch (Exception) { /* The editable picker also supports older CLI releases. */ }
+            }
+        }
+
+        public void Navigate(string destination)
+        {
+            currentPage = destination;
+            foreach (var entry in tabs)
+            {
+                bool selected = entry.Key == currentPage;
+                View.Paint(entry.Value, Control.ForegroundProperty, selected ? "Ink" : "NightLight");
+                if (selected)
+                {
+                    View.Paint(entry.Value, Control.BackgroundProperty, "NightSelected");
+                    View.Paint(entry.Value, Control.BorderBrushProperty, "Edge");
+                }
+                else
+                {
+                    entry.Value.Background = Brushes.Transparent;
+                    entry.Value.BorderBrush = Brushes.Transparent;
+                }
+            }
+            listenButton = screenshotButton = askButton = reopenButton = null;
+            modelPicker = null;
+            captureStatus = null;
+            switch (destination)
+            {
+                case "Lecture notes": page.Content = NotesPage(); break;
+                case "Answers": page.Content = AnswersPage(); break;
+                case "Settings": page.Content = SettingsPage(); break;
+                default: page.Content = ListenPage(); break;
+            }
+            RefreshStatus();
+        }
+
+        public void RefreshStatus()
+        {
+            headerStatus.Text = sidebarStatus.Text = desktop.Listening ? "Listening" : desktop.Busy ? "Preparing an answer" : "Ready · " + library.Preferences.Provider;
+            if (listenButton != null)
+            {
+                listenButtonCaption.Text = desktop.Listening ? "Stop listening" : "Start listening";
+                AutomationProperties.SetName(listenButton, listenButtonCaption.Text);
+                listenButton.IsEnabled = !desktop.Busy;
+                screenshotButton.IsEnabled = !desktop.Busy && !desktop.Listening;
+                askButton.IsEnabled = !desktop.Busy && !desktop.Listening && !string.IsNullOrWhiteSpace(draft);
+            }
+            if (captureStatus != null)
+                captureStatus.Text = !library.Preferences.ExcludeFromCapture ? "Capture exclusion is off."
+                    : desktop.CaptureProtected ? "Windows capture exclusion is active. Sharing support varies by capture method."
+                    : "Windows could not confirm capture exclusion for this window.";
+            if (reopenButton != null) reopenButton.IsEnabled = !desktop.Busy;
+        }
+
+        public void NewAnswer()
+        {
+            if (currentPage == "Answers")
+            {
+                selectedAnswer = library.Answers.FirstOrDefault();
+                Navigate("Answers");
+            }
+        }
+
+        private static StackPanel Heading(string title, string description)
+        {
+            var group = new StackPanel();
+            var heading = View.Text(title, 34, "Ink", true);
+            heading.FontFamily = new System.Windows.Media.FontFamily("Segoe UI Variable Display, Segoe UI");
+            group.Children.Add(heading);
+            var subtitle = View.Text(description, 14, "Secondary");
+            View.Pad(subtitle, 6);
+            group.Children.Add(subtitle);
+            return group;
+        }
+
+        private static StackPanel PageStack()
+        {
+            return new StackPanel { Margin = new Thickness(35, 29, 35, 26) };
+        }
+
+        private UIElement ListenPage()
+        {
+            var stack = PageStack();
+            stack.Children.Add(Mark());
+            var heading = Heading("Ask Rishi", "Type a question or capture it from audio or your screen.");
+            View.Pad(heading, 7);
+            stack.Children.Add(heading);
+            var composer = new StackPanel();
+            composer.Children.Add(View.Text("Your question", 14, "Ink", true));
+            questionInput = new TextBox { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 88, MaxHeight = 124,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Text = draft, Padding = new Thickness(15, 12, 15, 10) };
+            var inputFrame = new Grid { Margin = new Thickness(0, 10, 0, 0) };
+            var placeholder = View.Text("Type your question here…", 14, "Secondary");
+            placeholder.IsHitTestVisible = false;
+            placeholder.Margin = new Thickness(16, 13, 0, 0);
+            placeholder.Visibility = draft.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            inputFrame.Children.Add(questionInput);
+            inputFrame.Children.Add(placeholder);
+            AutomationProperties.SetName(questionInput, "Your question");
+            questionInput.TextChanged += (sender, args) => { draft = questionInput.Text; placeholder.Visibility = draft.Length == 0 ? Visibility.Visible : Visibility.Collapsed; if (askButton != null) RefreshStatus(); };
+            questionInput.PreviewKeyDown += (sender, args) =>
+            {
+                if (args.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Control && askButton.IsEnabled)
+                {
+                    SubmitDraft();
+                    args.Handled = true;
+                }
+            };
+            composer.Children.Add(inputFrame);
+            var actions = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 11, 0, 0) };
+            askButton = View.Button("Ask   →", SubmitDraft, "Primary");
+            askButton.MinWidth = 99;
+            askButton.Tag = "pill";
+            View.Paint(askButton, Control.BackgroundProperty, "Copper");
+            DockPanel.SetDock(askButton, Dock.Right);
+            actions.Children.Add(askButton);
+            string provider = library.Preferences.Provider + " · " + (string.IsNullOrWhiteSpace(library.Preferences.Model) ? "CLI default" : library.Preferences.Model);
+            var defaults = View.Text(provider, 12, "Secondary");
+            defaults.VerticalAlignment = VerticalAlignment.Center;
+            var providerPill = View.Card(defaults, "Paper", new Thickness(12, 5, 12, 5), 16);
+            providerPill.VerticalAlignment = VerticalAlignment.Center;
+            providerPill.HorizontalAlignment = HorizontalAlignment.Left;
+            actions.Children.Add(providerPill);
+            composer.Children.Add(actions);
+            var composeCard = View.Card(composer, "Surface", new Thickness(20), 16);
+            View.Pad(composeCard, 22);
+            stack.Children.Add(composeCard);
+
+            var captures = new Grid { Margin = new Thickness(0, 13, 0, 0) };
+            captures.ColumnDefinitions.Add(new ColumnDefinition { Width = View.Fill });
+            captures.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+            captures.ColumnDefinitions.Add(new ColumnDefinition { Width = View.Fill });
+            listenButton = View.Button("Start listening", desktop.ToggleListening);
+            screenshotButton = View.Button("Read screen", desktop.CaptureScreen);
+            listenButtonCaption = View.Text("Start listening", 14, "Ink", true);
+            var listenMark = Mark();
+            listenMark.LayoutTransform = new ScaleTransform(.74, .74);
+            listenButton.Content = ButtonLabel(listenMark, listenButtonCaption);
+            screenshotButton.Content = ButtonLabel(Glyph("\uE7F4"), View.Text("Read screen", 14, "Ink", true));
+            AutomationProperties.SetName(screenshotButton, "Read screen");
+            View.Paint(listenButton, Control.BackgroundProperty, "NightSelected");
+            View.Put(captures, CaptureCard("Listen", "Tap again to stop and answer.", "Left Alt", "\uE720", listenButton));
+            View.Put(captures, CaptureCard("Screenshot", "Read the question on the active display.", "Right Alt", "\uE7F4", screenshotButton), 0, 2);
+            stack.Children.Add(captures);
+            var source = View.Card(AudioSourcePicker(), "Surface", new Thickness(20, 11, 20, 11), 14);
+            View.Pad(source, 13);
+            stack.Children.Add(source);
+            var noteCount = View.Text(library.Notes.Count == 0 ? "Add lecture notes to give your answers context." : library.Notes.Count + (library.Notes.Count == 1 ? " lecture note ready to use." : " lecture notes ready to use."), 12, "Secondary");
+            View.Pad(noteCount, 9);
+            stack.Children.Add(noteCount);
+            if (!desktop.HotkeysActive) { var notice = View.Text("Global shortcuts are unavailable. Use the controls here or in the tray menu.", 12, "Secondary"); View.Pad(notice, 8); stack.Children.Add(notice); }
+            return View.Scroll(stack);
+        }
+
+        private void SubmitDraft()
+        {
+            if (desktop.Busy || string.IsNullOrWhiteSpace(draft)) return;
+            desktop.Ask(draft.Trim());
+        }
+
+        private static Border CaptureCard(string title, string description, string key, string symbol, Button action)
+        {
+            var content = new StackPanel();
+            var head = new DockPanel { LastChildFill = true };
+            var shortcut = View.Key(key);
+            shortcut.VerticalAlignment = VerticalAlignment.Center;
+            DockPanel.SetDock(shortcut, Dock.Right);
+            head.Children.Add(shortcut);
+            var glyph = Glyph(symbol);
+            glyph.HorizontalAlignment = HorizontalAlignment.Center;
+            glyph.VerticalAlignment = VerticalAlignment.Center;
+            var badge = View.Card(glyph, "AccentSoft", new Thickness(0), 20);
+            badge.Width = badge.Height = 37;
+            badge.Margin = new Thickness(0, 0, 10, 0);
+            DockPanel.SetDock(badge, Dock.Left);
+            head.Children.Add(badge);
+            var name = View.Text(title, 18, "Ink", true);
+            name.VerticalAlignment = VerticalAlignment.Center;
+            head.Children.Add(name);
+            content.Children.Add(head);
+            var details = View.Text(description, 12, "Secondary");
+            View.Pad(details, 7);
+            content.Children.Add(details);
+            action.Tag = "pill";
+            action.MinHeight = 43;
+            View.Pad(action, 14);
+            content.Children.Add(action);
+            return View.Card(content, "Surface", new Thickness(18, 15, 18, 18), 15);
+        }
+
+        private static TextBlock Glyph(string symbol)
+        {
+            var icon = View.Text(symbol, 16, "Accent");
+            icon.FontFamily = new FontFamily("Segoe MDL2 Assets");
+            icon.VerticalAlignment = VerticalAlignment.Center;
+            return icon;
+        }
+
+        private static StackPanel ButtonLabel(FrameworkElement icon, TextBlock text)
+        {
+            var label = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            icon.Margin = new Thickness(0, 0, 8, 0);
+            label.Children.Add(icon);
+            label.Children.Add(text);
+            return label;
+        }
+
+        private UIElement NotesPage()
+        {
+            var stack = PageStack();
+            stack.Children.Add(Heading("Lecture notes", "Imported notes are available for every question on this device."));
+            var add = View.Button(importing ? "Importing…" : "Import files", ImportNotes, "Primary");
+            add.IsEnabled = !importing;
+            add.HorizontalAlignment = HorizontalAlignment.Left;
+            View.Pad(add, 19);
+            stack.Children.Add(add);
+            var formats = View.Text("PDF, Word, PowerPoint, Markdown, plain text, CSV and TSV", 12, "Secondary");
+            View.Pad(formats, 8);
+            stack.Children.Add(formats);
+            if (importStatus.Length > 0)
+            {
+                var feedback = View.Text(importStatus, 13);
+                View.Pad(feedback, 14);
+                stack.Children.Add(feedback);
+            }
+            if (library.Notes.Count == 0)
+            {
+                var empty = View.Card(View.Text("Import a text-based file to start building your library.", 14, "Secondary"));
+                View.Pad(empty, 20);
+                stack.Children.Add(empty);
+            }
+            foreach (Note note in library.Notes)
+            {
+                Note item = note;
+                var row = new DockPanel { LastChildFill = true };
+                var remove = View.Button("Remove", () =>
+                {
+                    try { library.Remove(item); importStatus = "Removed " + item.Name + "."; }
+                    catch (Exception error) { importStatus = error.Message; }
+                    Navigate("Lecture notes");
+                }, "Quiet");
+                DockPanel.SetDock(remove, Dock.Right);
+                row.Children.Add(remove);
+                var label = View.Text(note.Name, 14, "Ink", true);
+                label.VerticalAlignment = VerticalAlignment.Center;
+                row.Children.Add(label);
+                var card = View.Card(row, "Surface", new Thickness(13, 7, 8, 7), 8);
+                View.Pad(card, 8);
+                stack.Children.Add(card);
+            }
+            return View.Scroll(stack);
+        }
+
+        private async void ImportNotes()
+        {
+            var picker = new OpenFileDialog { Title = "Import lecture notes", Multiselect = true,
+                Filter = "Lecture notes|*.pdf;*.docx;*.pptx;*.md;*.txt;*.csv;*.tsv" };
+            if (picker.ShowDialog(this) != true) return;
+            importing = true;
+            importStatus = "";
+            Navigate("Lecture notes");
+            var reports = new List<string>();
+            int count = 0;
+            foreach (string file in picker.FileNames)
+            {
+                try
+                {
+                    using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35)))
+                        library.Add(await library.ReadNote(file, timeout.Token));
+                    count++;
+                }
+                catch (Exception error) { reports.Add(System.IO.Path.GetFileName(file) + " — " + error.Message); }
+            }
+            importing = false;
+            if (count > 0) reports.Insert(0, "Imported " + count + (count == 1 ? " file." : " files."));
+            importStatus = string.Join("\n", reports);
+            if (currentPage == "Lecture notes") Navigate(currentPage);
+        }
+
+        private UIElement AnswersPage()
+        {
+            var root = View.Layout(View.Auto, View.Fill);
+            root.Margin = new Thickness(29, 9, 28, 24);
+            View.Put(root, Heading("Answers", "Open a previous answer or send it back to your desktop."));
+            if (library.Answers.Count == 0)
+            {
+                var placeholder = View.Card(View.Text("Your completed answers will appear here.", 14, "Secondary"));
+                placeholder.VerticalAlignment = VerticalAlignment.Top;
+                View.Pad(placeholder, 22);
+                View.Put(root, placeholder, 1);
+                return root;
+            }
+            if (selectedAnswer == null || !library.Answers.Contains(selectedAnswer)) selectedAnswer = library.Answers[0];
+            var split = new Grid { Margin = new Thickness(0, 22, 0, 0) };
+            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star), MinWidth = 140 });
+            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+            split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3, GridUnitType.Star) });
+            var list = new StackPanel { Margin = new Thickness(0, 0, 5, 0) };
+            var detail = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
+            var buttons = new List<Button>();
+            foreach (Answer answer in library.Answers)
+            {
+                Answer item = answer;
+                var summary = new StackPanel();
+                var name = View.Text(AnswerName(answer), 13, "Ink", true);
+                name.TextTrimming = TextTrimming.CharacterEllipsis;
+                name.MaxHeight = 39;
+                summary.Children.Add(name);
+                var time = View.Text(answer.Source + " · " + answer.Created.ToLocalTime().ToString("MMM d, h:mm tt"), 11, "Secondary");
+                View.Pad(time, 2);
+                summary.Children.Add(time);
+                Button button = null;
+                button = View.Button("", () =>
+                {
+                    selectedAnswer = item;
+                    foreach (Button entry in buttons) View.Paint(entry, Control.BackgroundProperty, entry == button ? "AccentSoft" : "Surface");
+                    detail.Content = AnswerDetail(item);
+                });
+                button.Content = summary;
+                button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                View.Paint(button, Control.BackgroundProperty, answer == selectedAnswer ? "AccentSoft" : "Surface");
+                View.Pad(button, list.Children.Count == 0 ? 0 : 6);
+                buttons.Add(button);
+                list.Children.Add(button);
+            }
+            detail.Content = AnswerDetail(selectedAnswer);
+            View.Put(split, View.Scroll(list));
+            View.Put(split, detail, 0, 2);
+            View.Put(root, split, 1);
+            return root;
+        }
+
+        private static string AnswerName(Answer answer)
+        {
+            string label = answer.Question ?? "";
+            if (answer.Source == "Screenshot" && !string.IsNullOrWhiteSpace(answer.Body))
+                label = answer.Body.Split('\n')[0].Trim(' ', '#', '*', '`', '\r');
+            label = System.Text.RegularExpressions.Regex.Replace(label, @"\s+", " ").Trim();
+            if (label.Length == 0) label = answer.Source;
+            return label.Length > 94 ? label.Substring(0, 93) + "…" : label;
+        }
+
+        private UIElement AnswerDetail(Answer item)
+        {
+            var grid = View.Layout(View.Auto, View.Fill, View.Auto);
+            var caption = View.Text(item.Provider + " · " + item.Model, 12, "Secondary");
+            caption.Margin = new Thickness(0, 0, 0, 8);
+            View.Put(grid, caption);
+            var body = new AnswerView();
+            body.Render(item.Body);
+            View.Put(grid, body, 1);
+            var footer = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 9, 0, 0) };
+            reopenButton = View.Button("Open sticky note", () => desktop.OpenAnswer(item));
+            reopenButton.IsEnabled = !desktop.Busy;
+            footer.Children.Add(reopenButton);
+            var delete = View.Button("Delete", () =>
+            {
+                if (MessageBox.Show(this, "Delete this answer from history?", "Delete answer", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
+                try { library.Remove(item); Navigate("Answers"); }
+                catch (Exception error) { MessageBox.Show(this, error.Message, "Could not delete answer", MessageBoxButton.OK, MessageBoxImage.Error); }
+            }, "Quiet");
+            DockPanel.SetDock(delete, Dock.Right);
+            footer.Children.Add(delete);
+            View.Put(grid, footer, 2);
+            if (Providers.IsAudioSource(item.Source) && !string.IsNullOrWhiteSpace(item.Question))
+            {
+                grid.RowDefinitions.Add(new RowDefinition { Height = View.Auto });
+                var edit = View.Button("Review transcript", () =>
+                {
+                    draft = item.Question;
+                    Navigate("Listen");
+                    questionInput.Focus();
+                }, "Quiet");
+                edit.HorizontalAlignment = HorizontalAlignment.Left;
+                View.Pad(edit, 4);
+                View.Put(grid, edit, 3);
+            }
+            return View.Card(grid, "Surface", new Thickness(12));
+        }
+
+        private UIElement SettingsPage()
+        {
+            var stack = PageStack();
+            stack.Children.Add(Heading("Settings", "Choose the model and how Rishi captures audio and screen content."));
+            var appearance = new DockPanel();
+            var themeLabel = View.Text("Appearance", 15, "Ink", true);
+            themeLabel.VerticalAlignment = VerticalAlignment.Center;
+            appearance.Children.Add(themeLabel);
+            var theme = new ComboBox { ItemsSource = new[] { "Dark", "Light" }, SelectedIndex = Appearance.Theme == "light" ? 1 : 0,
+                Width = 145, HorizontalAlignment = HorizontalAlignment.Right };
+            AutomationProperties.SetName(theme, "Appearance");
+            theme.SelectionChanged += (sender, args) =>
+            {
+                library.Preferences.Theme = theme.SelectedIndex == 1 ? "light" : "dark";
+                StoreSettings();
+                Appearance.Apply(library.Preferences.Theme);
+            };
+            appearance.Children.Add(theme);
+            var appearanceCard = View.Card(appearance);
+            View.Pad(appearanceCard, 18);
+            stack.Children.Add(appearanceCard);
+            var prompt = new StackPanel();
+            prompt.Children.Add(View.Text("Answer prompt", 16, "Ink", true));
+            var promptHint = View.Text("Applies to future answers from typing, audio and screenshots.", 12, "Secondary");
+            View.Pad(promptHint, 4);
+            prompt.Children.Add(promptHint);
+            var editor = new TextBox { Text = library.Preferences.AnswerPrompt ?? "", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
+                MinHeight = 92, MaxHeight = 180, MaxLength = 6000, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                ToolTip = "Example: Use simple Indian English. Keep technical terms when they are needed for the topic." };
+            AutomationProperties.SetName(editor, "Answer prompt");
+            var promptEditor = new Grid();
+            View.Pad(promptEditor, 9);
+            promptEditor.Children.Add(editor);
+            var example = View.Text("Example: Use simple Indian English. Keep technical terms where they’re needed.", 13, "Secondary");
+            example.Margin = new Thickness(11, 8, 11, 0);
+            example.IsHitTestVisible = false;
+            example.Visibility = editor.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            promptEditor.Children.Add(example);
+            prompt.Children.Add(promptEditor);
+            var promptActions = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 9, 0, 0) };
+            var saved = View.Text("", 12, "Secondary");
+            saved.VerticalAlignment = VerticalAlignment.Center;
+            var savePrompt = View.Button("Save prompt", () =>
+            {
+                string previous = library.Preferences.AnswerPrompt;
+                library.Preferences.AnswerPrompt = editor.Text.Trim();
+                try { library.SaveSettings(); saved.Text = "Saved"; }
+                catch (Exception error) { library.Preferences.AnswerPrompt = previous; saved.Text = "Could not save the prompt. " + error.Message; }
+            }, "Primary");
+            DockPanel.SetDock(savePrompt, Dock.Right);
+            promptActions.Children.Add(savePrompt);
+            promptActions.Children.Add(saved);
+            editor.TextChanged += (sender, args) => { saved.Text = ""; example.Visibility = editor.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; };
+            prompt.Children.Add(promptActions);
+            var promptCard = View.Card(prompt);
+            View.Pad(promptCard, 19);
+            stack.Children.Add(promptCard);
+            var model = new StackPanel();
+            model.Children.Add(View.Text("Answer provider", 15, "Ink", true));
+            var picker = new ComboBox { ItemsSource = new[] { "Codex", "Claude", "OpenAI API", "Claude API" }, SelectedItem = library.Preferences.Provider };
+            AutomationProperties.SetName(picker, "Answer provider");
+            View.Pad(picker, 7);
+            model.Children.Add(picker);
+            var modelLabel = View.Text("Model", 13, "Ink", true);
+            View.Pad(modelLabel, 11);
+            model.Children.Add(modelLabel);
+            modelPicker = new ComboBox { IsEditable = true, IsTextSearchEnabled = false };
+            AutomationProperties.SetName(modelPicker, "Model identifier");
+            View.Pad(modelPicker, 6);
+            model.Children.Add(modelPicker);
+            FillModels();
+            modelPicker.SelectionChanged += (sender, args) =>
+            {
+                if (!updatingModels && modelPicker.SelectedItem is string) SaveModel((string)modelPicker.SelectedItem);
+            };
+            modelPicker.LostKeyboardFocus += (sender, args) =>
+            {
+                if (!updatingModels && modelPicker != null && modelPicker.IsEditable && !modelPicker.IsKeyboardFocusWithin) SaveModel(modelPicker.Text);
+            };
+            modelPicker.KeyUp += (sender, args) => { if (args.Key == Key.Enter && modelPicker.IsEditable) SaveModel(modelPicker.Text); };
+            var accountStatus = View.Text("", 12, "Secondary");
+            var account = new StackPanel { Orientation = Orientation.Horizontal };
+            var signIn = View.Button("", () =>
+            {
+                try
+                {
+                    bool claude = library.Preferences.Provider == "Claude";
+                    string cli = Cli.Find(claude ? "claude" : "codex");
+                    if (cli == null) throw new InvalidOperationException("Run the Rishi installer to add the provider CLI.");
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(cli, claude ? "auth login" : "login")
+                    { UseShellExecute = true, WorkingDirectory = library.Work });
+                    accountStatus.Text = "Complete sign-in in your browser. Rishi will use that login on the next request.";
+                }
+                catch (Exception error) { accountStatus.Text = error.Message; }
+            });
+            account.Children.Add(signIn);
+            var key = new PasswordBox { Width = 240, MaxLength = 512, Padding = new Thickness(8), Margin = new Thickness(0, 0, 8, 0) };
+            AutomationProperties.SetName(key, "API key");
+            account.Children.Add(key);
+            Button refresh = null;
+            refresh = View.Button("Fetch models", async () =>
+            {
+                string provider = library.Preferences.Provider;
+                if (!ApiProvider.IsApi(provider)) return;
+                string value = key.Password.Trim();
+                key.Clear();
+                refresh.IsEnabled = false;
+                accountStatus.Text = "Fetching models…";
+                try
+                {
+                    using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25)))
+                    {
+                        var models = await ApiProvider.Models(provider, value.Length == 0 ? ApiProvider.ReadKey(provider) : value, timeout.Token);
+                        if (models.Length == 0) throw new InvalidOperationException("No compatible models were returned for this account.");
+                        if (value.Length > 0) ApiProvider.SaveKey(provider, value);
+                        var prefs = library.Preferences;
+                        if (provider == "Claude API")
+                        {
+                            prefs.ClaudeApiModels = models;
+                            if (!models.Contains(prefs.ClaudeApiModel)) prefs.ClaudeApiModel = models[0];
+                        }
+                        else
+                        {
+                            prefs.OpenAiApiModels = models;
+                            if (!models.Contains(prefs.OpenAiApiModel)) prefs.OpenAiApiModel = models[0];
+                        }
+                        StoreSettings();
+                        if (provider == prefs.Provider && modelPicker != null) FillModels();
+                        accountStatus.Text = models.Length + " models available. The API key is encrypted for this Windows profile.";
+                    }
+                }
+                catch (OperationCanceledException) { accountStatus.Text = "The model request timed out. Try again."; }
+                catch (Exception error) { accountStatus.Text = error.Message; }
+                finally { refresh.IsEnabled = true; }
+            });
+            account.Children.Add(refresh);
+            Action showAccount = () =>
+            {
+                bool api = ApiProvider.IsApi(library.Preferences.Provider);
+                key.Visibility = refresh.Visibility = api ? Visibility.Visible : Visibility.Collapsed;
+                signIn.Visibility = api ? Visibility.Collapsed : Visibility.Visible;
+                signIn.Content = library.Preferences.Provider == "Claude" ? "Sign in to Claude" : "Sign in to ChatGPT";
+                key.Clear();
+                accountStatus.Text = api ? "Enter an API key and fetch models, or leave it blank to refresh with the saved key." : "";
+            };
+            picker.SelectionChanged += (sender, args) =>
+            {
+                library.Preferences.Provider = (string)picker.SelectedItem;
+                StoreSettings();
+                FillModels();
+                showAccount();
+                RefreshStatus();
+            };
+            showAccount();
+            View.Pad(account, 10);
+            View.Pad(accountStatus, 6);
+            model.Children.Add(account);
+            model.Children.Add(accountStatus);
+            var modelsCard = View.Card(model);
+            View.Pad(modelsCard, 12);
+            stack.Children.Add(modelsCard);
+
+            var capture = new StackPanel();
+            capture.Children.Add(Option("Enable web search", library.Preferences.Search, enabled => { library.Preferences.Search = enabled; StoreSettings(); }));
+            var exclude = Option("Exclude Rishi windows from screen capture", library.Preferences.ExcludeFromCapture, enabled =>
+            {
+                library.Preferences.ExcludeFromCapture = enabled;
+                StoreSettings();
+                desktop.RefreshCapturePreference();
+            });
+            View.Pad(exclude, 10);
+            capture.Children.Add(exclude);
+            captureStatus = View.Text("", 12, "Secondary");
+            View.Pad(captureStatus, 4);
+            capture.Children.Add(captureStatus);
+            var audio = View.Text("Audio output", 13, "Ink", true);
+            View.Pad(audio, 13);
+            capture.Children.Add(audio);
+            var output = new ComboBox { ItemsSource = new[] { "Default Windows output", "Default communications output" },
+                SelectedIndex = library.Preferences.CommunicationsAudio ? 1 : 0 };
+            AutomationProperties.SetName(output, "Audio output");
+            output.SelectionChanged += (sender, args) => { library.Preferences.CommunicationsAudio = output.SelectedIndex == 1; StoreSettings(); };
+            View.Pad(output, 6);
+            capture.Children.Add(output);
+            var source = AudioSourcePicker();
+            View.Pad(source, 10);
+            capture.Children.Add(source);
+            var microphone = new ComboBox { ItemsSource = new[] { "Default Windows microphone", "Default communications microphone" },
+                SelectedIndex = library.Preferences.CommunicationsMicrophone ? 1 : 0 };
+            AutomationProperties.SetName(microphone, "Microphone device");
+            microphone.SelectionChanged += (sender, args) => { library.Preferences.CommunicationsMicrophone = microphone.SelectedIndex == 1; StoreSettings(); };
+            View.Pad(microphone, 8);
+            capture.Children.Add(microphone);
+            var transcriberLabel = View.Text("Transcription engine", 13, "Ink", true);
+            View.Pad(transcriberLabel, 13);
+            capture.Children.Add(transcriberLabel);
+            var transcriber = new ComboBox { ItemsSource = new[] { "Whisper", "Sherpa-ONNX" }, SelectedItem = library.Preferences.TranscriptionEngine };
+            AutomationProperties.SetName(transcriber, "Transcription engine");
+            View.Pad(transcriber, 6);
+            capture.Children.Add(transcriber);
+            var engineState = View.Text(EngineDescription(), 12, "Secondary");
+            View.Pad(engineState, 7);
+            capture.Children.Add(engineState);
+            transcriber.SelectionChanged += (sender, args) =>
+            {
+                library.Preferences.TranscriptionEngine = (string)transcriber.SelectedItem;
+                StoreSettings();
+                desktop.WarmTranscriber();
+                engineState.Text = EngineDescription();
+            };
+            var captureCard = View.Card(capture);
+            View.Pad(captureCard, 11);
+            stack.Children.Add(captureCard);
+            return View.Scroll(stack);
+        }
+
+        private string EngineDescription()
+        {
+            if (!desktop.SpeechEngineReady) return "Run Setup-Voice.ps1 to download the selected engine into this folder.";
+            if (library.Preferences.TranscriptionEngine == "Sherpa-ONNX") return SherpaRecognizer.HasNemotron ? "Nemotron streams English text while you listen." : "Zipformer streams English text while you listen.";
+            return new Whisper().UsesCudaBuild ? "Uses Whisper Large v3 Turbo with NVIDIA acceleration when available." : "Uses Whisper Large v3 Turbo when installed.";
+        }
+
+        private DockPanel AudioSourcePicker()
+        {
+            var row = new DockPanel();
+            var label = View.Text("Audio source", 13, "Ink", true);
+            var sourceLabel = ButtonLabel(Glyph("\uE720"), label);
+            sourceLabel.MinWidth = 162;
+            row.Children.Add(sourceLabel);
+            var source = new ComboBox { ItemsSource = new[] { "PC audio only", "Microphone only", "PC audio and microphone" },
+                SelectedIndex = library.Preferences.MicrophoneOnly ? 1 : library.Preferences.IncludeMicrophone ? 2 : 0 };
+            AutomationProperties.SetName(source, "Audio source");
+            source.SelectionChanged += (sender, args) =>
+            {
+                library.Preferences.MicrophoneOnly = source.SelectedIndex == 1;
+                library.Preferences.IncludeMicrophone = source.SelectedIndex == 2;
+                StoreSettings();
+            };
+            row.Children.Add(source);
+            return row;
+        }
+
+        private static CheckBox Option(string caption, bool value, Action<bool> changed)
+        {
+            var check = new CheckBox { Content = caption, IsChecked = value,
+                Style = (Style)Application.Current.Resources["Switch"], VerticalContentAlignment = VerticalAlignment.Center };
+            check.Checked += (sender, args) => changed(true);
+            check.Unchecked += (sender, args) => changed(false);
+            return check;
+        }
+
+        private void FillModels()
+        {
+            updatingModels = true;
+            var prefs = library.Preferences;
+            modelPicker.IsEditable = !ApiProvider.IsApi(prefs.Provider);
+            modelPicker.ItemsSource = !modelPicker.IsEditable ? prefs.ApiModels : prefs.Provider == "Claude" ? new[] { "haiku", "sonnet", "opus" } : codexModels;
+            modelPicker.SelectedItem = prefs.Model;
+            if (modelPicker.IsEditable) modelPicker.Text = prefs.Model ?? "";
+            updatingModels = false;
+        }
+
+        private void SaveModel(string text)
+        {
+            string value = (text ?? "").Trim();
+            if (value == library.Preferences.Model) return;
+            if (library.Preferences.Provider == "OpenAI API") library.Preferences.OpenAiApiModel = value;
+            else if (library.Preferences.Provider == "Claude API") library.Preferences.ClaudeApiModel = value;
+            else if (library.Preferences.Provider == "Claude") library.Preferences.ClaudeModel = value;
+            else library.Preferences.CodexModel = value;
+            StoreSettings();
+        }
+
+        private void StoreSettings()
+        {
+            try { library.SaveSettings(); }
+            catch (Exception error) { MessageBox.Show(this, error.Message, "Could not save settings", MessageBoxButton.OK, MessageBoxImage.Error); }
+        }
+    }
+}
