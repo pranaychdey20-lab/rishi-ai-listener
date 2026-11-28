@@ -3,13 +3,21 @@
   <h1>R I S H I</h1>
   <p><em>Intelligence that listens.</em></p>
   <p>Listen. Understand. Respond.</p>
-  <img src="https://img.shields.io/badge/Artificial_Intelligence-333333?style=flat-square" alt="Artificial Intelligence" />
-  <img src="https://img.shields.io/badge/Voice_Assistant-333333?style=flat-square" alt="Voice Assistant" />
-  <img src="https://img.shields.io/badge/Real--time-333333?style=flat-square" alt="Real-time" />
+  <img src="https://img.shields.io/badge/PLATFORM-WINDOWS_%C2%B7_MACOS-555555?style=for-the-badge" alt="Platform" />
+  <img src="https://img.shields.io/badge/TRANSCRIBE-RUN_LOCALLY-34a853?style=for-the-badge" alt="Transcribe locally" />
   <br />
-  <img src="https://img.shields.io/badge/LLM_API-333333?style=flat-square" alt="LLM API" />
-  <img src="https://img.shields.io/badge/LLM_CLI-333333?style=flat-square" alt="LLM CLI" />
-  <img src="https://img.shields.io/badge/Multi--LLM-333333?style=flat-square" alt="Multi-LLM" />
+  <img src="https://img.shields.io/badge/WHISPER-LARGE_V3_TURBO-4285f4?style=for-the-badge" alt="Whisper" />
+  <img src="https://img.shields.io/badge/SHERPA--ONNX-NEMOTRON_LIVE-8e24aa?style=for-the-badge" alt="Sherpa" />
+  <img src="https://img.shields.io/badge/LICENSE-MIT-dfb317?style=for-the-badge" alt="MIT" />
+  <br />
+  <img src="https://img.shields.io/badge/AI-OPENAI_API_%C2%B7_CLAUDE_API_%C2%B7_CODEX_CLI_%C2%B7_CLAUDE_CODE-8e2de2?style=for-the-badge" alt="AI providers" />
+  <br /><br />
+  <a href="#-what-you-get">✨ What you get</a> ·
+  <a href="#-how-it-works">🧠 How it works</a> ·
+  <a href="#-install">🚀 Install</a> ·
+  <a href="#-using-it">🎙️ Using it</a> ·
+  <a href="#-privacy">🔒 Privacy</a> ·
+  <a href="#-roadmap">🗺️ Roadmap</a>
 </div>
 
 ---
@@ -20,34 +28,59 @@ Rishi is a voice-first AI assistant designed to provide instant, intelligent res
 
 Powered by existing large language models through API and CLI integrations, Rishi brings AI assistance closer to everyday conversations through a modern, minimalistic listening interface.
 
-## Key Features
+## ✨ What you get
 
 - Real-time voice listening and intelligent responses.
-- LLM API and CLI integrations: OpenAI API, Claude API, Codex CLI and Claude Code.
-- Paste an API key and Rishi fetches every model your account can use into a dropdown.
-- Sign in to ChatGPT or Claude from Settings; Rishi connects the CLI for you.
-- Live transcription with Sherpa-ONNX Nemotron, accurate transcription with Whisper Large v3 Turbo.
-- Minimalistic, distraction-free interface for Windows and macOS.
+- **API or CLI, your choice.** Paste an OpenAI or Claude API key and every model your account can use appears in a dropdown. Or sign in to ChatGPT (Codex CLI) or Claude (Claude Code) from Settings.
+- **Live transcript** with Sherpa-ONNX Nemotron, and **accurate transcription** with Whisper Large v3 Turbo (CUDA on NVIDIA, Metal on Apple silicon).
+- Minimalistic, distraction-free interface with a floating listener.
 
-## Install
+## 🧠 How it works
 
-| Platform | Run |
+1. Rishi listens to system audio, your microphone, or both, and transcribes on your device.
+2. You stop and ask. The question, plus an optional screenshot and your lecture notes, goes to the provider you picked.
+3. The answer appears as a floating card, with worked steps, tables and LaTeX.
+
+## 🚀 Install
+
+Download the one-file installer for your system from the [latest release](https://github.com/pranaychdey20-lab/rishi-ai-listener/releases/latest):
+
+| Platform | Installer |
 | --- | --- |
-| Windows 10/11 x64 | Double-click `Install Rishi.cmd` |
-| macOS (Apple silicon or Intel) | Run `Install Rishi.command` |
+| Windows 10/11 x64 | [Rishi-Setup-Windows.cmd](https://github.com/pranaychdey20-lab/rishi-ai-listener/releases/latest/download/Rishi-Setup-Windows.cmd) |
+| macOS (Apple silicon and Intel) | [Rishi-Setup-Mac.command](https://github.com/pranaychdey20-lab/rishi-ai-listener/releases/latest/download/Rishi-Setup-Mac.command) |
 
-The installer downloads the Codex and Claude Code CLIs, Whisper and Sherpa with checksum verification, then opens Rishi. API keys are encrypted with Windows DPAPI or the macOS Keychain and never leave your device except to call the provider you chose.
+The installer always fetches the **latest build**, then sets up everything Rishi needs: the Codex and Claude Code CLIs, the Whisper model and the Sherpa live model, each checksum-verified. Re-run it any time to update.
 
-## Build from source
+- **Windows:** double-click the `.cmd`. Rishi installs to `%LOCALAPPDATA%\Rishi` with Start menu and Desktop shortcuts.
+- **macOS:** in Terminal run `chmod +x ~/Downloads/Rishi-Setup-Mac.command && ~/Downloads/Rishi-Setup-Mac.command`. Rishi installs to `~/Applications/Rishi`.
+
+Prefer the app files only? `Rishi-Windows.zip`, `Rishi-Apple-Silicon.zip` and `Rishi-Intel.zip` are on the same release page, but they do not include the CLIs or voice models.
+
+## 🎙️ Using it
+
+| What you want | Windows | macOS |
+| --- | --- | --- |
+| Start listening, then stop and ask | Tap **Left Alt** twice | **Option + Space** twice |
+| Ask about a question on screen | Tap **Right Alt** | **Option + Shift + Space** |
+| Dismiss the floating answer | Tap **Left Ctrl** | **Control + Option + Space** |
+
+Open **Settings** to choose the provider and model, add an API key, or sign in to ChatGPT or Claude.
+
+### Build from source
 
 ```powershell
 .\Setup-AnswerView.ps1
 .\Build.ps1 -Verify
 ```
 
-On macOS, run `python platforms/macos/build.py`.
+On macOS bundles: `python platforms/macos/build.py`.
 
-## Development Roadmap
+## 🔒 Privacy
+
+Speech transcription happens on your device. The provider you choose receives only the question, the screenshot if you asked for one, and relevant note excerpts. API keys are encrypted with Windows DPAPI or the macOS Keychain and are never stored in this repository.
+
+## 🗺️ Roadmap
 
 - [ ] Local LLM integration
 - [ ] Offline AI assistance

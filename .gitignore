@@ -28,3 +28,7 @@ node_modules/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Release assets are attached to GitHub Releases, not committed
+/installers/*.zip
+/release-assets/
