@@ -79,8 +79,8 @@ jobs:
         run: |
           mkdir -p release-assets "$RUNNER_TEMP/rishi"
           ditto -x -k "macOS/$ARCHIVE" "$RUNNER_TEMP/rishi"
-          /usr/bin/lipo -verify_arch "$(uname -m)" "$RUNNER_TEMP/rishi/Rishi.app/Contents/MacOS/Electron"
-          /usr/bin/lipo -verify_arch "$(uname -m)" "$RUNNER_TEMP/rishi/Rishi.app/Contents/Resources/app/voice/bin/whisper-cli"
+          /usr/bin/lipo "$RUNNER_TEMP/rishi/Rishi.app/Contents/MacOS/Electron" -verify_arch "$(uname -m)"
+          /usr/bin/lipo "$RUNNER_TEMP/rishi/Rishi.app/Contents/Resources/app/voice/bin/whisper-cli" -verify_arch "$(uname -m)"
           for script in "$RUNNER_TEMP/rishi/"*.command; do
             test -x "$script"
             /bin/bash -n "$script"
