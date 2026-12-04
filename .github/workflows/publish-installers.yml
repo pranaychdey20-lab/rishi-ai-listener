@@ -1,0 +1,96 @@
+name: Publish verified installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: Successful Build release installers run ID
+        required: true
+        type: string
+      version:
+        description: Release tag, for example v1.0.2
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: publish-installers-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILD_RUN: ${{ inputs.build_run }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Verify the build run
+        id: build
+        run: |
+          [[ "$BUILD_RUN" =~ ^[0-9]+$ ]]
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          run="$(gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN")"
+          sha="$(jq -er --arg repo "$GH_REPO" '
+            select(.conclusion == "success" and .path == ".github/workflows/build-installers.yml"
+              and .head_branch == "main" and .head_repository.full_name == $repo)
+            | .head_sha' <<< "$run")"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.build_run }}
+          github-token: ${{ github.token }}
+          path: files
+          merge-multiple: true
+      - name: Inspect the installer archives
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from plistlib import loads
+          from struct import unpack
+          from zipfile import ZipFile
+          root = Path("files")
+          expected = {"Rishi-Windows.zip", "Rishi.exe", "Rishi-Apple-Silicon.zip", "Rishi-Intel.zip",
+                      "Rishi-Setup-Mac.command", "Rishi-Setup-Windows.cmd"}
+          assert {str(f.relative_to(root)) for f in root.rglob("*") if f.is_file()} == expected
+          with ZipFile(root / "Rishi-Windows.zip") as archive:
+              assert archive.testzip() is None
+              assert archive.read("Windows/Rishi.exe") == (root / "Rishi.exe").read_bytes()
+              assert archive.read("Windows/Rishi.exe").startswith(b"MZ")
+              assert all(not name.startswith(("data/", ".work/", "tools/")) for name in archive.namelist())
+          for label, cpu in [("Apple-Silicon", 0x100000c), ("Intel", 0x1000007)]:
+              with ZipFile(root / f"Rishi-{label}.zip") as archive:
+                  assert archive.testzip() is None
+                  with archive.open("Rishi.app/Contents/MacOS/Electron") as exe:
+                      assert unpack("<II", exe.read(8)) == (0xfeedfacf, cpu)
+                  assert loads(archive.read("Rishi.app/Contents/Info.plist"))["CFBundleDisplayName"] == "Rishi"
+                  assert archive.getinfo("Install Rishi.command").external_attr >> 16 & 0o100
+                  assert not any("/credentials/" in name.lower() or name.startswith("Rishi data/") for name in archive.namelist())
+          PY
+      - name: Publish after GitHub confirms the uploaded checksums
+        env:
+          BUILD_SHA: ${{ steps.build.outputs.sha }}
+        run: |
+          cat > release-notes.md <<EOF
+          Built on [GitHub Actions](https://github.com/$GH_REPO/actions/runs/$BUILD_RUN) from source commit $BUILD_SHA.
+
+          - Windows: use Rishi-Setup-Windows.cmd for a fresh install, Rishi-Windows.zip for a portable setup, or Rishi.exe for an existing installation.
+          - macOS: choose the Apple silicon or Intel ZIP and run Install Rishi.command. Rishi-Setup-Mac.command can select the archive for you.
+          EOF
+          gh release create "$VERSION" files/* --draft --target "$BUILD_SHA" --title "Rishi $VERSION" --notes-file release-notes.md
+          assets="$(gh api "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$VERSION\").assets")"
+          [[ "$(jq 'length' <<< "$assets")" == 6 ]]
+          for file in files/*; do
+            digest="sha256:$(sha256sum "$file" | cut -d ' ' -f 1)"
+            jq -e --arg name "${file##*/}" --arg digest "$digest" \
+              'any(.[]; .name == $name and .state == "uploaded" and .digest == $digest)' <<< "$assets" >/dev/null
+          done
+          gh release edit "$VERSION" --draft=false --latest
+          [[ "$(gh api "repos/$GH_REPO/commits/$VERSION" --jq .sha)" == "$BUILD_SHA" ]]
+          [[ "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" == "$VERSION" ]]
+          echo "Verified public release $VERSION from $BUILD_SHA"
