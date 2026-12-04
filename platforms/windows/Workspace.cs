@@ -751,12 +751,22 @@ namespace Margin
             var engineState = View.Text(EngineDescription(), 12, "Secondary");
             View.Pad(engineState, 7);
             capture.Children.Add(engineState);
+            var modelList = new ContentControl();
+            View.Pad(modelList, 4);
+            capture.Children.Add(modelList);
+            Action showModels = null;
+            showModels = () => modelList.Content = VoiceModels.List(this, library.Preferences.TranscriptionEngine,
+                () => library.Preferences.TranscriptionEngine == "Whisper" ? "Whisper" : library.Preferences.SherpaModel,
+                chosen => { if (chosen != "Whisper") library.Preferences.SherpaModel = chosen; StoreSettings(); desktop.WarmTranscriber(); engineState.Text = EngineDescription(); },
+                () => { desktop.WarmTranscriber(); engineState.Text = EngineDescription(); });
+            showModels();
             transcriber.SelectionChanged += (sender, args) =>
             {
                 library.Preferences.TranscriptionEngine = (string)transcriber.SelectedItem;
                 StoreSettings();
                 desktop.WarmTranscriber();
                 engineState.Text = EngineDescription();
+                showModels();
             };
             var captureCard = View.Card(capture);
             View.Pad(captureCard, 11);
@@ -766,8 +776,9 @@ namespace Margin
 
         private string EngineDescription()
         {
-            if (!desktop.SpeechEngineReady) return "Run Setup-Voice.ps1 to download the selected engine into this folder.";
-            if (library.Preferences.TranscriptionEngine == "Sherpa-ONNX") return SherpaRecognizer.HasNemotron ? "Nemotron streams English text while you listen." : "Zipformer streams English text while you listen.";
+            if (!desktop.SpeechEngineReady) return "The selected model is not installed: install it below, or pick an installed one.";
+            if (library.Preferences.Engine() == "Parakeet") return "Parakeet transcribes English on your graphics card (ONNX Runtime), about 3x faster than Whisper.";
+            if (library.Preferences.Engine() == "Sherpa-ONNX") return SherpaRecognizer.HasNemotron ? "Nemotron streams English text while you listen." : "Zipformer streams English text while you listen.";
             return new Whisper().UsesCudaBuild ? "Uses Whisper Large v3 Turbo with NVIDIA acceleration when available." : "Uses Whisper Large v3 Turbo when installed.";
         }
 

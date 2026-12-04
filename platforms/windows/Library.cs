@@ -28,6 +28,9 @@ namespace Margin
         public bool MicrophoneOnly { get; set; }
         public bool CommunicationsMicrophone { get; set; }
         public string TranscriptionEngine { get; set; }
+        public string SherpaModel { get; set; } // under Sherpa-ONNX: "Nemotron" (live text) or "Parakeet" (graphics card)
+        /// <summary>What actually transcribes: "Whisper", "Sherpa-ONNX" (Nemotron) or "Parakeet".</summary>
+        public string Engine() { return TranscriptionEngine == "Sherpa-ONNX" && SherpaModel == "Parakeet" ? "Parakeet" : TranscriptionEngine; }
         public string AnswerPrompt { get; set; }
         public string Theme { get; set; }
 
@@ -38,6 +41,7 @@ namespace Margin
             ClaudeModel = "haiku";
             ExcludeFromCapture = true;
             TranscriptionEngine = "Whisper";
+            SherpaModel = "Nemotron";
             Theme = "dark";
         }
 
@@ -88,6 +92,8 @@ namespace Margin
             Directory.CreateDirectory(Path.Combine(Root, "answers"));
             Preferences = Read<Settings>(Path.Combine(Root, "settings.json")) ?? new Settings();
             if (Preferences.TranscriptionEngine == "Whisper Base") Preferences.TranscriptionEngine = "Whisper";
+            if (Preferences.TranscriptionEngine == "Parakeet") { Preferences.TranscriptionEngine = "Sherpa-ONNX"; Preferences.SherpaModel = "Parakeet"; }
+            if (Preferences.SherpaModel != "Parakeet") Preferences.SherpaModel = "Nemotron";
             Notes = ReadAll<Note>("notes").OrderBy(n => n.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
             Answers = ReadAll<Answer>("answers").OrderByDescending(a => a.Created).ToList();
             foreach (string path in Directory.GetFiles(Scratch))

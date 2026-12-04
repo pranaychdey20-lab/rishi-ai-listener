@@ -107,7 +107,7 @@ namespace Margin
         public bool Listening { get { return recorder != null; } }
         public bool Busy { get { return request != null; } }
         public bool HotkeysActive { get { return keys.Active; } }
-        public bool SpeechEngineReady { get { return library.Preferences.TranscriptionEngine == "Sherpa-ONNX" ? SherpaRecognizer.Installed : new Whisper().Ready; } }
+        public bool SpeechEngineReady { get { string engine = library.Preferences.Engine(); return engine == "Sherpa-ONNX" ? SherpaRecognizer.Installed : engine == "Parakeet" ? Parakeet.Installed : new Whisper().Ready; } }
         public bool CaptureProtected { get { return protectedWindows.Count > 0 && protectedWindows.Values.All(value => value); } }
 
         public Desktop(Library library)
@@ -140,12 +140,13 @@ namespace Margin
             tray.MouseClick += (sender, args) => { if (args.Button == Forms.MouseButtons.Left) OpenWorkspace(); };
             timer = new DispatcherTimer(DispatcherPriority.Background, dispatcher) { Interval = TimeSpan.FromMilliseconds(110) };
             timer.Tick += (sender, args) => RefreshOverlays();
+            VoiceModels.FinishPendingDeletes(); // a model deleted while its files were in use
             WarmTranscriber();
         }
 
         public void WarmTranscriber()
         {
-            if (library.Preferences.TranscriptionEngine == "Sherpa-ONNX" && SherpaRecognizer.Installed && (sherpa == null || sherpa.IsFaulted))
+            if (library.Preferences.Engine() == "Sherpa-ONNX" && SherpaRecognizer.Installed && (sherpa == null || sherpa.IsFaulted))
             {
                 if (sherpa != null) GC.KeepAlive(sherpa.Exception);
                 sherpa = Task.Run(() => new SherpaRecognizer());
@@ -245,10 +246,10 @@ namespace Margin
 
         private async void Listen()
         {
-            if (!SpeechEngineReady) { ShowMessage("Voice setup", "Run Setup-Voice.ps1 in the Rishi folder to download the selected speech model. Then tap Left Alt again."); return; }
+            if (!SpeechEngineReady) { ShowMessage("Voice setup", "Install the selected speech model in Settings > Voice models (or choose an installed one). Then tap Left Alt again."); return; }
             var settings = library.Preferences.Snapshot();
             WarmTranscriber();
-            var session = new ListeningSession(library, settings, settings.TranscriptionEngine == "Sherpa-ONNX" ? sherpa : null);
+            var session = new ListeningSession(library, settings, settings.Engine() == "Sherpa-ONNX" ? sherpa : null);
             recorder = session;
             try
             {
@@ -257,7 +258,8 @@ namespace Margin
                 bool ready = (await session.Started).All(value => value);
                 if (ready && !Exiting && !session.Stopped.IsCompleted)
                 {
-                    if (settings.TranscriptionEngine == "Whisper") new Whisper().Warm(library.Work);
+                    if (settings.Engine() == "Whisper") new Whisper().Warm(library.Work);
+                    if (settings.Engine() == "Parakeet") { Task warming = Parakeet.Warm(library.Work); }
                     listenTime.Restart();
                     indicator.Update(TimeSpan.Zero, 0);
                     indicator.Open(settings.ExcludeFromCapture);
@@ -408,6 +410,7 @@ namespace Margin
         public void Dispose()
         {
             WhisperWorker.Stop();
+            Parakeet.Stop();
             timer.Stop();
             keys.Dispose();
             tray.Visible = false;

@@ -66,6 +66,7 @@ namespace Margin
             private readonly BlockingCollection<float[]> queue;
             private readonly Task<string> streaming;
             private readonly Whisper whisper;
+            private readonly bool parakeet;
             private readonly string wave, work;
             private string partial = "";
             public readonly Task<bool> Captured;
@@ -86,6 +87,7 @@ namespace Margin
                 }
                 else
                 {
+                    parakeet = settings.Engine() == "Parakeet";
                     whisper = new Whisper();
                     wave = Path.Combine(library.Scratch, Guid.NewGuid().ToString("N") + ".wav");
                     capture = new AudioCapture(wave, communications, microphone);
@@ -141,6 +143,7 @@ namespace Margin
                         return await streaming.ConfigureAwait(false);
                     }
                 }
+                if (parakeet) return await Parakeet.Transcribe(wave, work, cancellation).ConfigureAwait(false);
                 return await whisper.Transcribe(wave, work, cancellation).ConfigureAwait(false);
             }
 
