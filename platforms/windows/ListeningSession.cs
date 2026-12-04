@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -24,7 +25,7 @@ namespace Margin
 
         public ListeningSession(Library library, Settings settings, Task<SherpaRecognizer> sherpa)
         {
-            StreamsTranscript = sherpa != null;
+            StreamsTranscript = sherpa != null || settings.LiveParakeet();
             if (!settings.MicrophoneOnly) pc = new AudioInput(library, settings, sherpa, false);
             if (settings.IncludeMicrophone || settings.MicrophoneOnly) microphone = new AudioInput(library, settings, sherpa, true);
             inputs = new[] { pc, microphone }.Where(input => input != null).ToArray();
@@ -67,6 +68,8 @@ namespace Margin
             private readonly Task<string> streaming;
             private readonly Whisper whisper;
             private readonly bool parakeet;
+            private readonly List<float> heard; // Parakeet live preview: everything heard so far (16 kHz)
+            private readonly Task preview;
             private readonly string wave, work;
             private string partial = "";
             public readonly Task<bool> Captured;
@@ -90,9 +93,44 @@ namespace Margin
                     parakeet = settings.Engine() == "Parakeet";
                     whisper = new Whisper();
                     wave = Path.Combine(library.Scratch, Guid.NewGuid().ToString("N") + ".wav");
-                    capture = new AudioCapture(wave, communications, microphone);
+                    if (settings.LiveParakeet())
+                    {
+                        // the file is still written for the final, complete transcription; the sound also arrives here as it is heard
+                        heard = new List<float>();
+                        capture = new AudioCapture(wave, communications, microphone, (audio, count) => { lock (heard) for (int i = 0; i < count; i++) heard.Add(audio[i]); });
+                    }
+                    else capture = new AudioCapture(wave, communications, microphone);
                 }
                 Captured = CaptureToEnd();
+                if (heard != null) preview = Task.Run(() => LivePreview(library.Scratch));
+            }
+
+            /// <summary>Every ~1.5 s, Parakeet reads the last 45 s heard and the live window shows it. Stops when the capture ends.</summary>
+            private async Task LivePreview(string scratch)
+            {
+                int done = 0;
+                while (!Captured.IsCompleted)
+                {
+                    await Task.WhenAny(Captured, Task.Delay(1500)).ConfigureAwait(false);
+                    if (Captured.IsCompleted) break;
+                    float[] tail;
+                    lock (heard)
+                    {
+                        if (heard.Count < 16000 || heard.Count - done < 8000) continue; // under a second, or nothing new
+                        done = heard.Count;
+                        int start = Math.Max(0, heard.Count - 45 * 16000);
+                        tail = heard.GetRange(start, heard.Count - start).ToArray();
+                    }
+                    string file = Path.Combine(scratch, Guid.NewGuid().ToString("N") + "-live.wav");
+                    try
+                    {
+                        Parakeet.SaveWave(file, tail);
+                        string text = await Parakeet.Transcribe(file, work, CancellationToken.None).ConfigureAwait(false);
+                        if (!string.IsNullOrWhiteSpace(text)) Volatile.Write(ref partial, text);
+                    }
+                    catch (Exception error) { if (!(error is IOException) && !(error is InvalidOperationException) && !(error is UnauthorizedAccessException)) throw; }
+                    finally { Cli.TryDelete(file); }
+                }
             }
 
             private async Task<bool> CaptureToEnd()
@@ -143,6 +181,7 @@ namespace Margin
                         return await streaming.ConfigureAwait(false);
                     }
                 }
+                if (preview != null) { try { await preview.ConfigureAwait(false); } catch (Exception) { } } // the last preview finishes first
                 if (parakeet) return await Parakeet.Transcribe(wave, work, cancellation).ConfigureAwait(false);
                 return await whisper.Transcribe(wave, work, cancellation).ConfigureAwait(false);
             }

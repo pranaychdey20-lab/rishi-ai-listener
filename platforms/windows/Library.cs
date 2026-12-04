@@ -28,8 +28,11 @@ namespace Margin
         public bool MicrophoneOnly { get; set; }
         public bool CommunicationsMicrophone { get; set; }
         public string TranscriptionEngine { get; set; }
+        public bool ParakeetLive { get; set; } // Parakeet: re-read the last seconds while listening and show them live
         public string SherpaModel { get; set; } // the ONNX model: "Nemotron" (live text, Sherpa-ONNX) or "Parakeet" (ONNX Runtime, graphics card)
         /// <summary>What actually transcribes: "Whisper", "Sherpa-ONNX" (Nemotron) or "Parakeet".</summary>
+        /// <summary>Parakeet with its live preview on: the listening window shows the words while you speak.</summary>
+        public bool LiveParakeet() { return Engine() == "Parakeet" && ParakeetLive && Parakeet.Installed; }
         public string Engine() { return TranscriptionEngine == "ONNX" ? (SherpaModel == "Parakeet" ? "Parakeet" : "Sherpa-ONNX") : TranscriptionEngine; }
         public string AnswerPrompt { get; set; }
         public string Theme { get; set; }
@@ -42,6 +45,7 @@ namespace Margin
             ExcludeFromCapture = true;
             TranscriptionEngine = "Whisper";
             SherpaModel = "Nemotron";
+            ParakeetLive = true;
             Theme = "dark";
         }
 

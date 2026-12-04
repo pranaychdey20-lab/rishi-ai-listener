@@ -25,6 +25,19 @@ namespace Margin
         private static Process child;
         private static StreamWriter input;
 
+        /// <summary>16 kHz mono 16-bit PCM WAV of the given samples.</summary>
+        public static void SaveWave(string path, float[] samples)
+        {
+            using (var writer = new BinaryWriter(File.Create(path)))
+            {
+                writer.Write(System.Text.Encoding.ASCII.GetBytes("RIFF")); writer.Write(36 + samples.Length * 2);
+                writer.Write(System.Text.Encoding.ASCII.GetBytes("WAVEfmt ")); writer.Write(16); writer.Write((short)1); writer.Write((short)1);
+                writer.Write(16000); writer.Write(32000); writer.Write((short)2); writer.Write((short)16);
+                writer.Write(System.Text.Encoding.ASCII.GetBytes("data")); writer.Write(samples.Length * 2);
+                foreach (float sample in samples) writer.Write((short)Math.Max(-32768, Math.Min(32767, sample * 32767)));
+            }
+        }
+
         public static Task Warm(string work) { return Run(null, work, CancellationToken.None); }
 
         public static async Task<string> Transcribe(string wave, string work, CancellationToken cancellation)

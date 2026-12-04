@@ -755,11 +755,20 @@ namespace Margin
             var modelList = new ContentControl();
             View.Pad(modelList, 4);
             capture.Children.Add(modelList);
-            Action showModels = null;
-            showModels = () => modelList.Content = VoiceModels.List(this, library.Preferences.TranscriptionEngine,
-                () => library.Preferences.TranscriptionEngine == "Whisper" ? "Whisper" : library.Preferences.SherpaModel,
-                chosen => { if (chosen != "Whisper") library.Preferences.SherpaModel = chosen; StoreSettings(); desktop.WarmTranscriber(); engineState.Text = EngineDescription(); },
-                () => { desktop.WarmTranscriber(); engineState.Text = EngineDescription(); });
+            // the live-words switch belongs to Parakeet: shown only while Parakeet is the chosen model
+            var live = Option("Show live words while listening (Parakeet re-reads the last seconds; best on an NVIDIA GPU)", library.Preferences.ParakeetLive,
+                enabled => { library.Preferences.ParakeetLive = enabled; StoreSettings(); engineState.Text = EngineDescription(); });
+            View.Pad(live, 8);
+            Action showLive = () => live.Visibility = library.Preferences.Engine() == "Parakeet" ? Visibility.Visible : Visibility.Collapsed;
+            Action showModels = () =>
+            {
+                modelList.Content = VoiceModels.List(this, library.Preferences.TranscriptionEngine,
+                    () => library.Preferences.TranscriptionEngine == "Whisper" ? "Whisper" : library.Preferences.SherpaModel,
+                    chosen => { if (chosen != "Whisper") library.Preferences.SherpaModel = chosen; StoreSettings(); desktop.WarmTranscriber(); engineState.Text = EngineDescription(); showLive(); },
+                    () => { desktop.WarmTranscriber(); engineState.Text = EngineDescription(); });
+                showLive();
+            };
+            capture.Children.Add(live);
             showModels();
             transcriber.SelectionChanged += (sender, args) =>
             {
@@ -778,7 +787,7 @@ namespace Margin
         private string EngineDescription()
         {
             if (!desktop.SpeechEngineReady) return "The selected model is not installed: install it below, or pick an installed one.";
-            if (library.Preferences.Engine() == "Parakeet") return "Parakeet transcribes English on your graphics card (ONNX Runtime), about 3x faster than Whisper.";
+            if (library.Preferences.Engine() == "Parakeet") return library.Preferences.ParakeetLive ? "Parakeet shows the words while you listen, then reads the whole question on your graphics card." : "Parakeet transcribes English on your graphics card (ONNX Runtime), about 3x faster than Whisper.";
             if (library.Preferences.Engine() == "Sherpa-ONNX") return SherpaRecognizer.HasNemotron ? "Nemotron streams English text while you listen." : "Zipformer streams English text while you listen.";
             return new Whisper().UsesCudaBuild ? "Uses Whisper Large v3 Turbo with NVIDIA acceleration when available." : "Uses Whisper Large v3 Turbo when installed.";
         }
