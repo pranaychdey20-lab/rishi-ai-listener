@@ -44,17 +44,7 @@ jobs:
           compression-level: 0
 
   mac:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-            bundle: Rishi-Apple-Silicon.zip
-          - runner: macos-15-intel
-            arch: x64
-            bundle: Rishi-Intel.zip
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -69,30 +59,32 @@ jobs:
           mkdir -p tools/answer-packages
           cp dependencies/answer-renderer/package*.json tools/answer-packages/
           npm ci --prefix tools/answer-packages --ignore-scripts --no-audit --no-fund
-      - name: Build the Mac app archive
+      - name: Build Apple silicon and Intel app archives
         run: |
           for file in platforms/macos/*.js platforms/macos/*.cjs; do node --check "$file"; done
-          python platforms/macos/build.py "${{ matrix.arch }}"
-      - name: Verify the app and installer
-        env:
-          ARCHIVE: ${{ matrix.bundle }}
+          python platforms/macos/build.py
+      - name: Verify both app bundles and installers
         run: |
-          mkdir -p release-assets "$RUNNER_TEMP/rishi"
-          ditto -x -k "macOS/$ARCHIVE" "$RUNNER_TEMP/rishi"
-          /usr/bin/lipo "$RUNNER_TEMP/rishi/Rishi.app/Contents/MacOS/Electron" -verify_arch "$(uname -m)"
-          /usr/bin/lipo "$RUNNER_TEMP/rishi/Rishi.app/Contents/Resources/app/voice/bin/whisper-cli" -verify_arch "$(uname -m)"
-          for script in "$RUNNER_TEMP/rishi/"*.command; do
-            test -x "$script"
-            /bin/bash -n "$script"
+          mkdir -p release-assets
+          for pair in 'arm64:Rishi-Apple-Silicon.zip' 'x86_64:Rishi-Intel.zip'; do
+            arch="${pair%%:*}"
+            archive="${pair#*:}"
+            target="$RUNNER_TEMP/rishi-$arch"
+            mkdir -p "$target"
+            ditto -x -k "macOS/$archive" "$target"
+            /usr/bin/lipo "$target/Rishi.app/Contents/MacOS/Electron" -verify_arch "$arch"
+            /usr/bin/lipo "$target/Rishi.app/Contents/Resources/app/voice/bin/whisper-cli" -verify_arch "$arch"
+            for script in "$target/"*.command; do
+              test -x "$script"
+              /bin/bash -n "$script"
+            done
+            cp "macOS/$archive" release-assets/
           done
-          cp "macOS/$ARCHIVE" release-assets/
-          if [ "$(uname -m)" = arm64 ]; then
-            /bin/bash -n installers/Rishi-Setup-Mac.command
-            cp installers/Rishi-Setup-Mac.command release-assets/
-          fi
+          /bin/bash -n installers/Rishi-Setup-Mac.command
+          cp installers/Rishi-Setup-Mac.command release-assets/
       - uses: actions/upload-artifact@v4
         with:
-          name: macos-${{ matrix.arch }}-installer
+          name: macos-installers
           path: release-assets/*
           if-no-files-found: error
           compression-level: 0
