@@ -744,7 +744,8 @@ namespace Margin
             var transcriberLabel = View.Text("Transcription engine", 13, "Ink", true);
             View.Pad(transcriberLabel, 13);
             capture.Children.Add(transcriberLabel);
-            var transcriber = new ComboBox { ItemsSource = new[] { "Whisper", "Sherpa-ONNX" }, SelectedItem = library.Preferences.TranscriptionEngine };
+            var transcriber = new ComboBox { ItemsSource = new[] { new KeyValuePair<string, string>("Whisper", "Whisper (whisper.cpp)"), new KeyValuePair<string, string>("ONNX", "ONNX models: Nemotron or Parakeet") },
+                DisplayMemberPath = "Value", SelectedValuePath = "Key", SelectedValue = library.Preferences.TranscriptionEngine };
             AutomationProperties.SetName(transcriber, "Transcription engine");
             View.Pad(transcriber, 6);
             capture.Children.Add(transcriber);
@@ -762,7 +763,7 @@ namespace Margin
             showModels();
             transcriber.SelectionChanged += (sender, args) =>
             {
-                library.Preferences.TranscriptionEngine = (string)transcriber.SelectedItem;
+                library.Preferences.TranscriptionEngine = (string)transcriber.SelectedValue;
                 StoreSettings();
                 desktop.WarmTranscriber();
                 engineState.Text = EngineDescription();

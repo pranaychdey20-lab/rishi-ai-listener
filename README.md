@@ -34,7 +34,7 @@ Powered by existing large language models through API and CLI integrations, Rish
 - **API or CLI, your choice.** Paste an OpenAI or Claude API key and every model your account can use appears in a dropdown. Or sign in to ChatGPT (Codex CLI) or Claude (Claude Code) from Settings.
 - **Live transcript** with Sherpa-ONNX Nemotron, and **accurate transcription** with Whisper Large v3 Turbo (CUDA on NVIDIA, Metal on Apple silicon).
 - **Parakeet TDT 0.6B** (Windows, optional): English transcription on any graphics card through ONNX Runtime DirectML, about 55-68x real time on an RTX 5060 and more accurate than Whisper on an Indian-accented lecture test (2.0% vs 2.8% word errors).
-- **Voice models in Settings** (Windows): pick the engine (Whisper, or Sherpa-ONNX with Nemotron or Parakeet), see each model's speed and size, install it, or delete it from the computer completely. Models that are not installed stay grey.
+- **Voice models in Settings** (Windows): pick the engine (Whisper, or ONNX models: Nemotron for live text through Sherpa-ONNX, or Parakeet through ONNX Runtime), see each model's speed and size, install it, or delete it from the computer completely. Models that are not installed stay grey.
 - Minimalistic, distraction-free interface with a floating listener.
 
 ## 🧠 How it works

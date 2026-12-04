@@ -28,9 +28,9 @@ namespace Margin
         public bool MicrophoneOnly { get; set; }
         public bool CommunicationsMicrophone { get; set; }
         public string TranscriptionEngine { get; set; }
-        public string SherpaModel { get; set; } // under Sherpa-ONNX: "Nemotron" (live text) or "Parakeet" (graphics card)
+        public string SherpaModel { get; set; } // the ONNX model: "Nemotron" (live text, Sherpa-ONNX) or "Parakeet" (ONNX Runtime, graphics card)
         /// <summary>What actually transcribes: "Whisper", "Sherpa-ONNX" (Nemotron) or "Parakeet".</summary>
-        public string Engine() { return TranscriptionEngine == "Sherpa-ONNX" && SherpaModel == "Parakeet" ? "Parakeet" : TranscriptionEngine; }
+        public string Engine() { return TranscriptionEngine == "ONNX" ? (SherpaModel == "Parakeet" ? "Parakeet" : "Sherpa-ONNX") : TranscriptionEngine; }
         public string AnswerPrompt { get; set; }
         public string Theme { get; set; }
 
@@ -92,7 +92,10 @@ namespace Margin
             Directory.CreateDirectory(Path.Combine(Root, "answers"));
             Preferences = Read<Settings>(Path.Combine(Root, "settings.json")) ?? new Settings();
             if (Preferences.TranscriptionEngine == "Whisper Base") Preferences.TranscriptionEngine = "Whisper";
-            if (Preferences.TranscriptionEngine == "Parakeet") { Preferences.TranscriptionEngine = "Sherpa-ONNX"; Preferences.SherpaModel = "Parakeet"; }
+            // the engines are "Whisper" and "ONNX" (Nemotron or Parakeet); older settings said "Sherpa-ONNX" or "Parakeet"
+            if (Preferences.TranscriptionEngine == "Parakeet") { Preferences.TranscriptionEngine = "ONNX"; Preferences.SherpaModel = "Parakeet"; }
+            if (Preferences.TranscriptionEngine == "Sherpa-ONNX") Preferences.TranscriptionEngine = "ONNX";
+            if (Preferences.TranscriptionEngine != "ONNX") Preferences.TranscriptionEngine = "Whisper";
             if (Preferences.SherpaModel != "Parakeet") Preferences.SherpaModel = "Nemotron";
             Notes = ReadAll<Note>("notes").OrderBy(n => n.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
             Answers = ReadAll<Answer>("answers").OrderByDescending(a => a.Created).ToList();

@@ -22,13 +22,13 @@ namespace Margin
 
         private static readonly Model[] Models =
         {
-            new Model { Name = "Parakeet TDT 0.6B (English only, fastest)", Folder = Tools("parakeet"), Engine = "Parakeet", Group = "Sherpa-ONNX", Key = "Parakeet", Installed = () => Parakeet.Installed,
+            new Model { Name = "Parakeet TDT 0.6B · fastest, English only (ONNX Runtime on your graphics card)", Folder = Tools("parakeet"), Engine = "Parakeet", Group = "ONNX", Key = "Parakeet", Installed = () => Parakeet.Installed,
                 Speed = "About 55-68x real time on an NVIDIA GPU, 5x on basic graphics (any Windows graphics card). 2.0% word errors on an Indian-accented lecture test.",
                 Size = "About 2.6 GB download, 2.8 GB on disk." },
-            new Model { Name = "Whisper Large v3 Turbo (any language)", Folder = Tools("whisper"), Engine = "Whisper", Group = "Whisper", Key = "Whisper", Installed = () => new Whisper().Ready,
+            new Model { Name = "Whisper Large v3 Turbo · any language (whisper.cpp)", Folder = Tools("whisper"), Engine = "Whisper", Group = "Whisper", Key = "Whisper", Installed = () => new Whisper().Ready,
                 Speed = "About 15-20x real time on an NVIDIA GPU, much slower without one. 2.3-2.8% word errors on the same test. Hindi and Hinglish too.",
                 Size = "About 1.0 GB download with an NVIDIA card (0.6 GB without), 1.3 GB on disk." },
-            new Model { Name = "Nemotron (English, live text)", Folder = Tools("sherpa"), Engine = "Sherpa", Group = "Sherpa-ONNX", Key = "Nemotron", Installed = () => SherpaRecognizer.Installed,
+            new Model { Name = "Nemotron 0.6B · live text while you listen, English (Sherpa-ONNX on the processor)", Folder = Tools("sherpa"), Engine = "Sherpa", Group = "ONNX", Key = "Nemotron", Installed = () => SherpaRecognizer.Installed,
                 Speed = "Shows the words while you listen, on the processor; the question is ready the moment you stop.",
                 Size = "About 0.5 GB download, 0.7 GB on disk." }
         };
