@@ -82,15 +82,28 @@ jobs:
           - Windows: use Rishi-Setup-Windows.cmd for a fresh install, Rishi-Windows.zip for a portable setup, or Rishi.exe for an existing installation.
           - macOS: choose the Apple silicon or Intel ZIP and run Install Rishi.command. Rishi-Setup-Mac.command can select the archive for you.
           EOF
-          gh release create "$VERSION" files/* --draft --target "$BUILD_SHA" --title "Rishi $VERSION" --notes-file release-notes.md
-          assets="$(gh api "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$VERSION\").assets")"
-          [[ "$(jq 'length' <<< "$assets")" == 6 ]]
+          complete_draft() {
+            gh api "repos/$GH_REPO/releases?per_page=100" | jq -er --arg v "$VERSION" --arg sha "$BUILD_SHA" '
+              [.[] | select(.tag_name == $v and .draft and .target_commitish == $sha
+                and (.assets | length) == 6 and all(.assets[]; .state == "uploaded" and .digest != null))]
+              | if length == 1 then .[0] else empty end'
+          }
+          if ! draft="$(complete_draft)"; then
+            gh release create "$VERSION" files/* --draft --target "$BUILD_SHA" --title "Rishi $VERSION" --notes-file release-notes.md
+            for attempt in {1..12}; do
+              if draft="$(complete_draft)"; then break; fi
+              sleep 5
+            done
+          fi
+          [[ -n "$draft" ]]
+          draft_id="$(jq -er '.id' <<< "$draft")"
+          assets="$(jq -ec '.assets' <<< "$draft")"
           for file in files/*; do
             digest="sha256:$(sha256sum "$file" | cut -d ' ' -f 1)"
             jq -e --arg name "${file##*/}" --arg digest "$digest" \
               'any(.[]; .name == $name and .state == "uploaded" and .digest == $digest)' <<< "$assets" >/dev/null
           done
-          gh release edit "$VERSION" --draft=false --latest
+          gh api --method PATCH "repos/$GH_REPO/releases/$draft_id" -F draft=false -f make_latest=true --jq .html_url
           [[ "$(gh api "repos/$GH_REPO/commits/$VERSION" --jq .sha)" == "$BUILD_SHA" ]]
           [[ "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" == "$VERSION" ]]
           echo "Verified public release $VERSION from $BUILD_SHA"
