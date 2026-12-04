@@ -64,7 +64,6 @@ namespace Margin
         [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
         [DllImport("dwmapi.dll")] internal static extern int DwmFlush();
         [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
-        [DllImport("user32.dll", SetLastError = true)] internal static extern bool DestroyIcon(IntPtr icon);
         [DllImport("user32.dll", SetLastError = true)] private static extern bool SetWindowDisplayAffinity(IntPtr window, uint affinity);
         [DllImport("user32.dll", SetLastError = true)] private static extern bool GetWindowDisplayAffinity(IntPtr window, out uint affinity);
 

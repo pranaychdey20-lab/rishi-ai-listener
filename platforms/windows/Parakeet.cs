@@ -10,7 +10,7 @@ using System.Web.Script.Serialization;
 namespace Margin
 {
     // NVIDIA Parakeet TDT 0.6B v2 (English) through ONNX Runtime DirectML, set up by Setup-Voice.ps1 -Engine Parakeet.
-    // A Python worker keeps the model on the GPU; it is stopped after two idle minutes to free the memory.
+    // Keep the previously used worker resident until its transcription idle lease expires.
     internal static class Parakeet
     {
         public static string Folder { get { return Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, @"..\tools\parakeet")); } }
@@ -21,7 +21,8 @@ namespace Margin
         }
 
         private static readonly SemaphoreSlim Gate = new SemaphoreSlim(1);
-        private static readonly Timer idle = new Timer(state => Stop());
+        private static readonly Timer idle = new Timer(Expire);
+        private static long idleSince;
         private static Process child;
         private static StreamWriter input;
 
@@ -30,15 +31,19 @@ namespace Margin
         {
             using (var writer = new BinaryWriter(File.Create(path)))
             {
-                writer.Write(System.Text.Encoding.ASCII.GetBytes("RIFF")); writer.Write(36 + samples.Length * 2);
-                writer.Write(System.Text.Encoding.ASCII.GetBytes("WAVEfmt ")); writer.Write(16); writer.Write((short)1); writer.Write((short)1);
-                writer.Write(16000); writer.Write(32000); writer.Write((short)2); writer.Write((short)16);
-                writer.Write(System.Text.Encoding.ASCII.GetBytes("data")); writer.Write(samples.Length * 2);
-                foreach (float sample in samples) writer.Write((short)Math.Max(-32768, Math.Min(32767, sample * 32767)));
+                var body = new byte[samples.Length * 2];
+                for (int i = 0; i < samples.Length; i++)
+                {
+                    short sample = (short)Math.Max(-32768, Math.Min(32767, samples[i] * 32767));
+                    body[2 * i] = (byte)sample;
+                    body[2 * i + 1] = (byte)(sample >> 8);
+                }
+                AudioCapture.WriteHeader(writer, body.Length);
+                writer.Write(body);
             }
         }
 
-        public static Task Warm(string work) { return Run(null, work, CancellationToken.None); }
+        public static Task PrepareLive(string work, CancellationToken cancellation) { return Run(null, work, cancellation); }
 
         public static async Task<string> Transcribe(string wave, string work, CancellationToken cancellation)
         {
@@ -53,6 +58,7 @@ namespace Margin
             try
             {
                 idle.Change(Timeout.Infinite, Timeout.Infinite);
+                idleSince = 0;
                 if (child != null && child.HasExited) Close();
                 if (child == null)
                 {
@@ -75,7 +81,6 @@ namespace Margin
             catch (OperationCanceledException) { Close(); throw; }
             finally
             {
-                if (child != null) idle.Change(120000, Timeout.Infinite);
                 Gate.Release();
             }
         }
@@ -96,13 +101,40 @@ namespace Margin
             if (child == null) return;
             Cli.Kill(child);
             try { if (input != null) input.Dispose(); } catch (IOException) { }
+            child.WaitForExit(1500);
             child.Dispose();
             child = null;
             input = null;
         }
 
+        public static async Task MarkIdleAsync()
+        {
+            await Gate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (child == null) return;
+                idleSince = Stopwatch.GetTimestamp();
+                idle.Change(WhisperWorker.IdleMilliseconds, Timeout.Infinite);
+            }
+            finally { Gate.Release(); }
+        }
+
+        private static void Expire(object state)
+        {
+            if (!Gate.Wait(0)) return;
+            try
+            {
+                if (child == null || idleSince == 0) return;
+                long age = (Stopwatch.GetTimestamp() - idleSince) * 1000 / Stopwatch.Frequency;
+                if (age >= WhisperWorker.IdleMilliseconds) Close();
+                else idle.Change((int)(WhisperWorker.IdleMilliseconds - age), Timeout.Infinite);
+            }
+            finally { Gate.Release(); }
+        }
+
         public static void Stop()
         {
+            idle.Change(Timeout.Infinite, Timeout.Infinite);
             if (!Gate.Wait(0)) return;
             try { Close(); }
             finally { Gate.Release(); }

@@ -26,6 +26,7 @@ try {
         $link = $shell.CreateShortcut((Join-Path $folder 'Rishi.lnk'))
         $link.TargetPath = Join-Path $dest 'Windows\Rishi.exe'
         $link.WorkingDirectory = Join-Path $dest 'Windows'
+        $link.IconLocation = $link.TargetPath + ',0'
         $link.Save()
     }
     Write-Host 'Installing CLIs, Whisper and Sherpa (first run downloads about 2 GB)...'

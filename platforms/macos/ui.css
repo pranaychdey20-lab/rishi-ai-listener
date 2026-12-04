@@ -60,6 +60,9 @@ kbd { margin-left: auto; border: 1px solid var(--Edge); border-radius: 8px; back
 .setting { margin-bottom: 10px; }
 .setting small { display: block; color: var(--Secondary); font-weight: 400; }
 #prompt-form .primary { justify-self: end; }
+.session-tools { margin-top: 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.session-tools select { width: 154px; }
+.session-toggle { display: flex; align-items: center; gap: 6px; margin-left: 6px; }
 .answer-layout { grid-template-columns: minmax(120px, 2fr) minmax(0, 3fr); }
 #answer-list { display: grid; gap: 7px; align-content: start; }
 #answer-list button { text-align: left; overflow-wrap: anywhere; }

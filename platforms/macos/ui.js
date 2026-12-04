@@ -102,10 +102,19 @@ function showNotes(notes) {
 }
 function showHistory(answers) {
   state.answers = answers;
-  state.selected = answers.find(item => item.id === state.selected?.id) || answers[0];
+  const ids = new Set(state.sessions.map(session => session.id));
+  const earlier = answers.filter(item => !ids.has(item.sessionId));
+  const picker = $('#answer-session');
+  if (!earlier.length && state.viewedSession === '') state.viewedSession = state.activeId;
+  const choices = state.sessions.map(session => new Option(session.name, session.id));
+  if (earlier.length) choices.push(new Option('Earlier answers', ''));
+  picker.replaceChildren(...choices);
+  picker.value = state.viewedSession;
+  const visible = state.viewedSession === '' ? earlier : answers.filter(item => item.sessionId === state.viewedSession);
+  state.selected = visible.find(item => item.id === state.selected?.id) || visible[0];
   $('#history-detail').hidden = !state.selected;
   const list = $('#answer-list');
-  list.replaceChildren(...answers.map(item => {
+  list.replaceChildren(...visible.map(item => {
     const row = button((item.question || item.body.split('\n')[0]).slice(0, 85), () => {
       state.selected = item;
       showHistory(state.answers);
@@ -114,7 +123,20 @@ function showHistory(answers) {
     return row;
   }));
   if (state.selected) window.marginRenderAnswer($('#history-body'), state.selected.body);
-  else list.textContent = 'Completed answers will appear here.';
+  else list.textContent = 'Completed answers in this session will appear here.';
+}
+
+function showSessions({ activeId, sessions }) {
+  Object.assign(state, { activeId, sessions, viewedSession: activeId });
+  showHistory(state.answers);
+}
+
+async function changeSession(operation) {
+  const picker = $('#answer-session'), create = $('#new-session');
+  picker.disabled = create.disabled = true;
+  try { showSessions(await operation); }
+  catch (error) { report(error.message); showHistory(state.answers); }
+  finally { picker.disabled = create.disabled = false; }
 }
 
 let capture, switching = false;
@@ -249,7 +271,14 @@ api.state().then(initial => {
   }
   status(initial);
   showNotes(initial.notes);
-  showHistory(initial.answers);
+  state.answers = initial.answers;
+  showSessions(initial);
+  $('#answer-session').onchange = event => {
+    const id = event.target.value;
+    if (id) changeSession(api.selectSession(id));
+    else { state.viewedSession = ''; showHistory(state.answers); }
+  };
+  $('#new-session').onclick = () => changeSession(api.newSession());
   for (const node of $$('[data-page]')) node.onclick = () => { report(''); navigate(node.dataset.page); };
   for (const node of $$('[data-setting]')) node.onchange = () => save({
     [node.dataset.setting]: node.type === 'checkbox' ? node.checked : node.value

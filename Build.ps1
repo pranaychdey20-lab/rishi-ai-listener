@@ -29,6 +29,7 @@ try {
     $sources = Get-ChildItem -LiteralPath $source -Filter '*.cs' | ForEach-Object FullName
     $exe = Join-Path $output 'Rishi.exe'
     $arguments = @('/nologo','/target:winexe','/platform:x64','/optimize+','/codepage:65001',("/win32manifest:" + (Join-Path $source 'Margin.manifest')),("/resource:" + (Join-Path $source 'Theme.xaml') + ',Margin.Theme.xaml'))
+    $arguments += "/win32icon:$root\assets\rishi.ico"
     $arguments += $references | ForEach-Object { "/reference:$_" }
     $arguments += "/resource:$root\shared\palette.json,Margin.Palette.json"
     $arguments += "/resource:$root\shared\assistant-prompt.txt,Margin.AssistantPrompt.txt"

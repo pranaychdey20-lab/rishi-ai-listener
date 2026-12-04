@@ -304,15 +304,15 @@ namespace Margin
             cancel.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        public void Open()
+        public void Open(double reserveAbove = 0)
         {
-            if (IsVisible) return;
+            if (IsVisible && reserveAbove == 0) return;
             new WindowInteropHelper(this).EnsureHandle();
             var work = View.WorkArea(this);
             Width = Math.Min(Width, work.Width - 30);
-            Height = Math.Min(Height, work.Height - 30);
+            Height = Math.Min(Height, Math.Max(MinHeight, work.Height - 30 - reserveAbove));
             Left = Math.Max(work.Left, work.Right - Width - 20);
-            Top = Math.Max(work.Top, work.Bottom - Height - 22);
+            Top = Math.Max(work.Top + reserveAbove, work.Bottom - Height - 22);
             Show();
         }
 

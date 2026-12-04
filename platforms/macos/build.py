@@ -11,7 +11,6 @@ import sys
 import tarfile
 from urllib.request import urlopen
 import zipfile
-import zlib
 
 SOURCE = Path(__file__).resolve().parent
 ROOT = SOURCE.parent.parent
@@ -70,19 +69,15 @@ def add_bytes(archive, name, data, mode=0o644):
     archive.writestr(info, data, zipfile.ZIP_DEFLATED, compresslevel=3)
 
 
-def tray_png():
-    def chunk(kind, value):
-        return struct.pack(">I", len(value)) + kind + value + struct.pack(">I", zlib.crc32(kind + value))
-
-    pixels = bytearray()
-    for y in range(18):
-        pixels.append(0)
-        for x in range(18):
-            height = (5, 9, 15, 9, 5)[x // 3 - 1] if x in (3, 6, 9, 12, 15) else 0
-            pixels.extend((0, 0, 0, 255 if 9 - height // 2 <= y < 9 + (height + 1) // 2 else 0))
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 18, 18, 8, 6, 0, 0, 0)) + chunk(
-        b"IDAT", zlib.compress(pixels)
-    ) + chunk(b"IEND", b"")
+def brand_png():
+    # The 256-pixel Windows icon frame is a PNG that macOS can use directly.
+    icon = (ROOT / "assets/rishi.ico").read_bytes()
+    count = struct.unpack_from("<H", icon, 4)[0]
+    for index in range(count):
+        width, height, _, _, _, _, length, offset = struct.unpack_from("<BBBBHHII", icon, 6 + index * 16)
+        if width == height == 0 and icon[offset:offset + 8] == b"\x89PNG\r\n\x1a\n":
+            return icon[offset:offset + length]
+    raise ValueError("Rishi's 256-pixel app icon is missing.")
 
 
 def copy_runtime(archive, source):
@@ -97,7 +92,7 @@ def copy_runtime(archive, source):
             if name == "Electron.app/Contents/Info.plist":
                 with runtime.open(item) as content:
                     info = plistlib.load(content)
-                info.update(CFBundleName="Rishi", CFBundleDisplayName="Rishi", CFBundleIdentifier="com.margin.desktop",
+                info.update(CFBundleName="Rishi", CFBundleDisplayName="Rishi", CFBundleIdentifier="com.margin.desktop", CFBundleIconFile="Rishi.icns",
                             NSAudioCaptureUsageDescription="Rishi transcribes system audio when you start listening.",
                             NSMicrophoneUsageDescription="Rishi listens to the microphone when you select it as an audio source.")
                 archive.writestr(destination, plistlib.dumps(info))
@@ -161,7 +156,10 @@ def build(arch):
                     add_bytes(archive, APP + item.name, item.read_bytes())
                 elif item.suffix == ".command":
                     add_bytes(archive, item.name, item.read_bytes().replace(b"\r\n", b"\n"), 0o755)
-            add_bytes(archive, APP + "tray.png", tray_png())
+            icon = brand_png()
+            add_bytes(archive, APP + "tray.png", icon)
+            frame = struct.pack(">4sI", b"ic08", len(icon) + 8) + icon
+            add_bytes(archive, RESOURCES + "Rishi.icns", struct.pack(">4sI", b"icns", len(frame) + 8) + frame)
         with zipfile.ZipFile(partial) as check:
             if check.testzip() is not None:
                 raise ValueError(f"Unable to verify {output}.")

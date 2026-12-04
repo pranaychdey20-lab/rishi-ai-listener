@@ -34,6 +34,7 @@ namespace Margin
         /// <summary>Parakeet with its live preview on: the listening window shows the words while you speak.</summary>
         public bool LiveParakeet() { return Engine() == "Parakeet" && ParakeetLive && Parakeet.Installed; }
         public string Engine() { return TranscriptionEngine == "ONNX" ? (SherpaModel == "Parakeet" ? "Parakeet" : "Sherpa-ONNX") : TranscriptionEngine; }
+        public bool IncludeAnswersInContext { get; set; }
         public string AnswerPrompt { get; set; }
         public string Theme { get; set; }
 
@@ -70,9 +71,10 @@ namespace Margin
         public string Body { get; set; }
         public string Provider { get; set; }
         public string Model { get; set; }
+        public string SessionId { get; set; }
     }
 
-    internal sealed class Library
+    internal sealed partial class Library
     {
         private const int MaxNoteChars = 1500000;
         private static readonly Regex Words = new Regex(@"[\p{L}\p{N}]{2,}", RegexOptions.Compiled);
@@ -95,6 +97,7 @@ namespace Margin
             Directory.CreateDirectory(Path.Combine(Root, "notes"));
             Directory.CreateDirectory(Path.Combine(Root, "answers"));
             Preferences = Read<Settings>(Path.Combine(Root, "settings.json")) ?? new Settings();
+            LoadSessions();
             if (Preferences.TranscriptionEngine == "Whisper Base") Preferences.TranscriptionEngine = "Whisper";
             // the engines are "Whisper" and "ONNX" (Nemotron or Parakeet); older settings said "Sherpa-ONNX" or "Parakeet"
             if (Preferences.TranscriptionEngine == "Parakeet") { Preferences.TranscriptionEngine = "ONNX"; Preferences.SherpaModel = "Parakeet"; }
@@ -250,27 +253,32 @@ namespace Margin
             public int Offset, Score, Index;
         }
 
-        public static string Context(Note[] notes, string question)
+        public static string Context(Note[] notes, string question, string history = "")
         {
             var terms = new HashSet<string>(Words.Matches(question.ToLowerInvariant()).Cast<Match>().Select(match => match.Value).Where(word => !StopWords.Contains(word)));
-            const int budget = 20000;
+            const int budget = 6500;
+            var prior = new HashSet<string>(Words.Matches(history.ToLowerInvariant()).Cast<Match>()
+                .Select(match => match.Value).Where(word => !StopWords.Contains(word)));
             var chunks = new List<Excerpt>();
             for (int index = 0; index < notes.Length; index++)
             {
                 Note note = notes[index];
-                var nameWords = Words.Matches(note.Name.ToLowerInvariant()).Cast<Match>().Count(match => terms.Contains(match.Value));
+                var nameWords = Words.Matches(note.Name.ToLowerInvariant()).Cast<Match>()
+                    .Sum(match => terms.Contains(match.Value) ? 4 : prior.Contains(match.Value) ? 1 : 0);
                 for (int start = 0; start < note.Text.Length; start += 1700)
                 {
                     int length = Math.Min(1940, note.Text.Length - start);
                     string content = note.Text.Substring(start, length);
-                    int score = nameWords * 2 + Words.Matches(content.ToLowerInvariant()).Cast<Match>()
-                        .Select(match => match.Value).Distinct().Count(terms.Contains);
+                    int score = nameWords + Words.Matches(content.ToLowerInvariant()).Cast<Match>()
+                        .Select(match => match.Value).Distinct().Sum(word => terms.Contains(word) ? 3 : prior.Contains(word) ? 1 : 0);
                     chunks.Add(new Excerpt { Name = note.Name, Text = content, Offset = start, Index = index, Score = score });
                 }
             }
             var selected = new List<Excerpt>();
             int used = 0;
-            foreach (Excerpt chunk in chunks.OrderByDescending(c => c.Score).ThenBy(c => c.Offset))
+            var ranked = chunks.OrderByDescending(c => c.Score).ThenBy(c => c.Offset).ToArray();
+            var best = ranked.Where(c => c.Score > 0).Take(4).ToArray();
+            foreach (Excerpt chunk in best.Length == 0 ? ranked.Take(1) : best)
             {
                 if (used + chunk.Text.Length + chunk.Name.Length + 30 > budget) continue;
                 selected.Add(chunk);

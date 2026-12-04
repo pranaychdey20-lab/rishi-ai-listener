@@ -26,7 +26,7 @@ namespace Margin
         private TextBlock captureStatus;
         private TextBlock listenButtonCaption;
         private Answer selectedAnswer;
-        private bool updatingModels, importing;
+        private bool updatingModels, importing, showEarlierAnswers;
 
         public Workspace(Desktop desktop, Library library)
         {
@@ -116,7 +116,6 @@ namespace Margin
             Closing += (sender, args) => { if (!desktop.Exiting) { args.Cancel = true; Hide(); } };
             PreviewKeyDown += (sender, args) => { if (args.Key == Key.Escape) Hide(); };
             Navigate(currentPage);
-            LoadModels();
         }
 
         private static Button CaptionButton(string name, string geometry, Action click)
@@ -156,8 +155,12 @@ namespace Margin
             return mark;
         }
 
+        private bool attemptedModelLoad;
+
         private async void LoadModels()
         {
+            if (attemptedModelLoad) return;
+            attemptedModelLoad = true;
             using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8)))
             {
                 try
@@ -198,7 +201,7 @@ namespace Margin
             {
                 case "Lecture notes": page.Content = NotesPage(); break;
                 case "Answers": page.Content = AnswersPage(); break;
-                case "Settings": page.Content = SettingsPage(); break;
+                case "Settings": page.Content = SettingsPage(); LoadModels(); break;
                 default: page.Content = ListenPage(); break;
             }
             RefreshStatus();
@@ -222,13 +225,11 @@ namespace Margin
             if (reopenButton != null) reopenButton.IsEnabled = !desktop.Busy;
         }
 
-        public void NewAnswer()
+        public void NewAnswer(Answer answer)
         {
-            if (currentPage == "Answers")
-            {
-                selectedAnswer = library.Answers.FirstOrDefault();
-                Navigate("Answers");
-            }
+            if (currentPage != "Answers" || showEarlierAnswers || answer.SessionId != library.ActiveSession.Id) return;
+            selectedAnswer = answer;
+            Navigate("Answers");
         }
 
         private static StackPanel Heading(string title, string description)
@@ -449,18 +450,68 @@ namespace Margin
 
         private UIElement AnswersPage()
         {
-            var root = View.Layout(View.Auto, View.Fill);
+            var root = View.Layout(View.Auto, View.Auto, View.Fill);
             root.Margin = new Thickness(29, 9, 28, 24);
-            View.Put(root, Heading("Answers", "Open a previous answer or send it back to your desktop."));
-            if (library.Answers.Count == 0)
+            View.Put(root, Heading("Answers", "Find past answers and choose a session for your next question."));
+
+            QuestionSession[] sessions = library.Sessions;
+            var sessionIds = new HashSet<string>(sessions.Select(session => session.Id));
+            var earlier = library.Answers.Where(answer => !sessionIds.Contains(answer.SessionId)).ToArray();
+            if (earlier.Length == 0) showEarlierAnswers = false;
+            var choices = sessions.Select(session => new KeyValuePair<string, string>(session.Id, session.Name)).ToList();
+            if (earlier.Length > 0) choices.Add(new KeyValuePair<string, string>("", "Earlier answers"));
+
+            var toolbar = new WrapPanel { Margin = new Thickness(0, 15, 0, 0) };
+            var picker = new ComboBox { Width = 154, ItemsSource = choices, DisplayMemberPath = "Value",
+                SelectedValuePath = "Key", SelectedValue = showEarlierAnswers ? "" : library.ActiveSession.Id,
+                Margin = new Thickness(0, 0, 8, 6) };
+            AutomationProperties.SetName(picker, "Answer session");
+            picker.SelectionChanged += (sender, args) =>
             {
-                var placeholder = View.Card(View.Text("Your completed answers will appear here.", 14, "Secondary"));
+                if (args.AddedItems.Count == 0) return;
+                string id = ((KeyValuePair<string, string>)args.AddedItems[0]).Key;
+                try
+                {
+                    if (id.Length > 0) library.SelectSession(id);
+                    showEarlierAnswers = id.Length == 0;
+                    Navigate("Answers");
+                }
+                catch (Exception error)
+                {
+                    MessageBox.Show(this, error.Message, "Could not switch sessions");
+                    Navigate("Answers");
+                }
+            };
+            toolbar.Children.Add(picker);
+            var create = View.Button("New session", () =>
+            {
+                try { library.NewSession(); showEarlierAnswers = false; Navigate("Answers"); }
+                catch (Exception error) { MessageBox.Show(this, error.Message, "Could not create session"); }
+            });
+            create.Margin = new Thickness(0, 0, 15, 6);
+            toolbar.Children.Add(create);
+            var include = Option("Include past answers in context", library.Preferences.IncludeAnswersInContext, enabled =>
+            {
+                library.Preferences.IncludeAnswersInContext = enabled;
+                StoreSettings();
+            });
+            include.ToolTip = "Send short excerpts from this session’s recent answers along with its previous questions.";
+            include.Margin = new Thickness(0, 0, 0, 6);
+            include.VerticalAlignment = VerticalAlignment.Center;
+            toolbar.Children.Add(include);
+            View.Put(root, toolbar, 1);
+
+            var answers = showEarlierAnswers ? earlier : library.Answers.Where(answer => answer.SessionId == library.ActiveSession.Id).ToArray();
+            if (answers.Length == 0)
+            {
+                selectedAnswer = null;
+                var placeholder = View.Card(View.Text("Completed answers in this session will appear here.", 14, "Secondary"));
                 placeholder.VerticalAlignment = VerticalAlignment.Top;
-                View.Pad(placeholder, 22);
-                View.Put(root, placeholder, 1);
+                View.Pad(placeholder, 13);
+                View.Put(root, placeholder, 2);
                 return root;
             }
-            if (selectedAnswer == null || !library.Answers.Contains(selectedAnswer)) selectedAnswer = library.Answers[0];
+            if (selectedAnswer == null || !answers.Contains(selectedAnswer)) selectedAnswer = answers[0];
             var split = new Grid { Margin = new Thickness(0, 22, 0, 0) };
             split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star), MinWidth = 140 });
             split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
@@ -468,7 +519,7 @@ namespace Margin
             var list = new StackPanel { Margin = new Thickness(0, 0, 5, 0) };
             var detail = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
             var buttons = new List<Button>();
-            foreach (Answer answer in library.Answers)
+            foreach (Answer answer in answers)
             {
                 Answer item = answer;
                 var summary = new StackPanel();
@@ -496,7 +547,7 @@ namespace Margin
             detail.Content = AnswerDetail(selectedAnswer);
             View.Put(split, View.Scroll(list));
             View.Put(split, detail, 0, 2);
-            View.Put(root, split, 1);
+            View.Put(root, split, 2);
             return root;
         }
 
@@ -764,8 +815,8 @@ namespace Margin
             {
                 modelList.Content = VoiceModels.List(this, library.Preferences.TranscriptionEngine,
                     () => library.Preferences.TranscriptionEngine == "Whisper" ? "Whisper" : library.Preferences.SherpaModel,
-                    chosen => { if (chosen != "Whisper") library.Preferences.SherpaModel = chosen; StoreSettings(); desktop.WarmTranscriber(); engineState.Text = EngineDescription(); showLive(); },
-                    () => { desktop.WarmTranscriber(); engineState.Text = EngineDescription(); });
+                    chosen => { if (chosen != "Whisper") library.Preferences.SherpaModel = chosen; StoreSettings(); engineState.Text = EngineDescription(); showLive(); },
+                    () => { engineState.Text = EngineDescription(); });
                 showLive();
             };
             capture.Children.Add(live);
@@ -774,7 +825,6 @@ namespace Margin
             {
                 library.Preferences.TranscriptionEngine = (string)transcriber.SelectedValue;
                 StoreSettings();
-                desktop.WarmTranscriber();
                 engineState.Text = EngineDescription();
                 showModels();
             };

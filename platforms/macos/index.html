@@ -64,7 +64,12 @@
       </section>
       <section data-view="answers" hidden>
         <h1>Answers</h1>
-        <p class="subtitle">Open a previous answer, copy it, or show it as a sticky note.</p>
+        <p class="subtitle">Find past answers and choose a session for your next question.</p>
+        <div class="session-tools">
+          <select id="answer-session" aria-label="Answer session"></select>
+          <button id="new-session">New session</button>
+          <label class="session-toggle"><input type="checkbox" data-setting="includeAnswersInContext"> Include past answers in context</label>
+        </div>
         <div class="answer-layout"><div id="answer-list"></div>
           <article id="history-detail" class="card" hidden>
             <div class="answer-content" id="history-body"></div>

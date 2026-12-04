@@ -88,11 +88,15 @@ namespace Margin
         }
 
         private readonly Dispatcher dispatcher = Application.Current.Dispatcher;
+        private readonly DispatcherTimer sherpaIdle = new DispatcherTimer
+            { Interval = TimeSpan.FromMilliseconds(WhisperWorker.IdleMilliseconds) };
+        private Task<SherpaRecognizer> sherpa;
         private readonly Library library;
         private readonly Workspace workspace;
         private readonly StickyWindow sticky;
         private readonly ListeningWindow indicator;
         private readonly LiveTranscriptWindow liveTranscript;
+        private readonly SpeechTranscriptWindow speechTranscript;
         private readonly GlobalKeys keys;
         private readonly DispatcherTimer timer;
         private readonly Dictionary<Window, bool> protectedWindows = new Dictionary<Window, bool>();
@@ -101,7 +105,6 @@ namespace Margin
         private readonly Forms.ToolStripMenuItem trayListen, trayScreen;
         private readonly Stopwatch listenTime = new Stopwatch();
         private ListeningSession recorder;
-        private Task<SherpaRecognizer> sherpa;
         private Request request;
         public bool Exiting { get; private set; }
         public bool Listening { get { return recorder != null; } }
@@ -117,16 +120,23 @@ namespace Margin
             sticky = new StickyWindow(CancelAnswer, OpenAnswers);
             indicator = new ListeningWindow(ToggleListening);
             liveTranscript = new LiveTranscriptWindow();
+            speechTranscript = new SpeechTranscriptWindow();
             workspace = new Workspace(this, library);
             WatchWindow(workspace);
             WatchWindow(sticky);
             WatchWindow(indicator);
             WatchWindow(liveTranscript);
+            WatchWindow(speechTranscript);
+            sticky.IsVisibleChanged += (sender, args) => { if (!sticky.IsVisible) speechTranscript.Hide(); };
+            sticky.LocationChanged += (sender, args) => { if (speechTranscript.IsVisible) speechTranscript.Place(sticky); };
+            sticky.SizeChanged += (sender, args) => { if (speechTranscript.IsVisible) speechTranscript.Place(sticky); };
             indicator.IsVisibleChanged += (sender, args) => { if (!indicator.IsVisible) liveTranscript.Hide(); };
-            foreach (Window overlay in new Window[] { sticky, indicator, liveTranscript })
+            foreach (Window overlay in new Window[] { sticky, indicator, liveTranscript, speechTranscript })
                 overlay.Closing += (sender, args) => { if (!Exiting) { args.Cancel = true; overlay.Hide(); } };
 
-            trayIcon = CreateTrayIcon();
+            trayIcon = Icon.ExtractAssociatedIcon(typeof(Desktop).Assembly.Location);
+            workspace.Icon = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(trayIcon.Handle,
+                Int32Rect.Empty, System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
             var menu = new Forms.ContextMenuStrip();
             menu.Items.Add("Open Rishi", null, (sender, args) => OpenWorkspace());
             trayListen = new Forms.ToolStripMenuItem("Start listening", null, (sender, args) => ToggleListening());
@@ -140,35 +150,31 @@ namespace Margin
             tray.MouseClick += (sender, args) => { if (args.Button == Forms.MouseButtons.Left) OpenWorkspace(); };
             timer = new DispatcherTimer(DispatcherPriority.Background, dispatcher) { Interval = TimeSpan.FromMilliseconds(110) };
             timer.Tick += (sender, args) => RefreshOverlays();
+            sherpaIdle.Tick += (sender, args) => ReleaseSherpa();
             VoiceModels.FinishPendingDeletes(); // a model deleted while its files were in use
-            WarmTranscriber();
         }
 
-        public void WarmTranscriber()
+        private Task<SherpaRecognizer> GetSherpa()
         {
-            if (library.Preferences.Engine() == "Sherpa-ONNX" && SherpaRecognizer.Installed && (sherpa == null || sherpa.IsFaulted))
+            sherpaIdle.Stop();
+            if (sherpa == null || sherpa.IsFaulted)
             {
                 if (sherpa != null) GC.KeepAlive(sherpa.Exception);
                 sherpa = Task.Run(() => new SherpaRecognizer());
             }
+            return sherpa;
         }
 
-        private static Icon CreateTrayIcon()
+        private void ReleaseSherpa()
         {
-            using (var bitmap = new Bitmap(32, 32))
-            using (Graphics graphics = Graphics.FromImage(bitmap))
-            using (var background = new SolidBrush(Color.FromArgb(43, 35, 39)))
-            using (var signal = new SolidBrush(Color.FromArgb(242, 183, 157)))
+            sherpaIdle.Stop();
+            var previous = sherpa;
+            sherpa = null;
+            if (previous != null) previous.ContinueWith(task =>
             {
-                graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                graphics.FillEllipse(background, 1, 1, 30, 30);
-                graphics.FillRectangle(signal, 8, 13, 4, 8);
-                graphics.FillRectangle(signal, 14, 8, 4, 16);
-                graphics.FillRectangle(signal, 20, 11, 4, 11);
-                IntPtr handle = bitmap.GetHicon();
-                try { using (Icon icon = Icon.FromHandle(handle)) return (Icon)icon.Clone(); }
-                finally { Native.DestroyIcon(handle); }
-            }
+                if (task.Status == TaskStatus.RanToCompletion) task.Result.Dispose();
+                else if (task.IsFaulted) GC.KeepAlive(task.Exception);
+            }, TaskScheduler.Default);
         }
 
         private void WatchWindow(Window window)
@@ -184,7 +190,7 @@ namespace Margin
         {
             foreach (Window window in protectedWindows.Keys.ToArray())
                 protectedWindows[window] = Native.ApplyCapturePreference(window, library.Preferences.ExcludeFromCapture);
-            foreach (Window overlay in new Window[] { indicator, liveTranscript })
+            foreach (Window overlay in new Window[] { indicator, liveTranscript, speechTranscript })
             {
                 bool excluded;
                 if (library.Preferences.ExcludeFromCapture && protectedWindows.TryGetValue(overlay, out excluded) && !excluded)
@@ -232,7 +238,6 @@ namespace Margin
         private void RefreshOverlays()
         {
             if (recorder != null && indicator.IsVisible) indicator.Update(listenTime.Elapsed, recorder.Level);
-            if (recorder != null && liveTranscript.IsVisible) liveTranscript.Update(recorder.Partial);
             if (request != null && sticky.IsVisible)
                 sticky.Display(request.Stage, Volatile.Read(ref request.Partial), true);
         }
@@ -248,9 +253,20 @@ namespace Margin
         {
             if (!SpeechEngineReady) { ShowMessage("Voice setup", "Install the selected speech model in Settings > Voice models (or choose an installed one). Then tap Left Alt again."); return; }
             var settings = library.Preferences.Snapshot();
-            WarmTranscriber();
-            var session = new ListeningSession(library, settings, settings.Engine() == "Sherpa-ONNX" ? sherpa : null);
+            var recognizer = settings.Engine() == "Sherpa-ONNX" ? GetSherpa() : null;
+            var session = new ListeningSession(library, settings, recognizer);
             recorder = session;
+            int transcriptPending = 0;
+            session.PartialChanged += () =>
+            {
+                if (Interlocked.Exchange(ref transcriptPending, 1) != 0) return;
+                dispatcher.BeginInvoke(DispatcherPriority.DataBind, new Action(() =>
+                {
+                    Interlocked.Exchange(ref transcriptPending, 0);
+                    if (recorder == session && liveTranscript.IsVisible) liveTranscript.Update(session.Partial);
+                }));
+            };
+            Exception failure = null;
             try
             {
                 sticky.Hide();
@@ -258,8 +274,6 @@ namespace Margin
                 bool ready = (await session.Started).All(value => value);
                 if (ready && !Exiting && !session.Stopped.IsCompleted)
                 {
-                    if (settings.Engine() == "Whisper") new Whisper().Warm(library.Work);
-                    if (settings.Engine() == "Parakeet") { Task warming = Parakeet.Warm(library.Work); }
                     listenTime.Restart();
                     indicator.Update(TimeSpan.Zero, 0);
                     indicator.Open(settings.ExcludeFromCapture);
@@ -270,25 +284,39 @@ namespace Margin
                     }
                 }
                 await session.Stopped;
-                if (Exiting) return;
-                FinishListening();
-                if (!session.HasAudio) { ShowMessage("No audio captured", "Check Audio source and the selected Windows input or output in Settings. Start speaking when the Listening indicator appears."); return; }
-                await AskCore(session.SourceName, "Transcribing locally…", async job =>
+                if (!Exiting)
                 {
-                    string transcript = await session.Transcribe(job.Token);
-                    if (string.IsNullOrWhiteSpace(transcript)) throw new InvalidOperationException("No clear speech was detected. Capture the spoken question and try again.");
-                    return transcript;
-                });
+                    if (!session.HasAudio)
+                    {
+                        await session.ReleaseSpeechAsync();
+                        FinishListening();
+                        ShowMessage("No audio captured", "Check Audio source and the selected Windows input or output in Settings. Start speaking when the Listening indicator appears.");
+                    }
+                    else
+                    {
+                        FinishListening();
+                        await AskCore(session.SourceName, "Transcribing locally…", job => TranscribeAndRelease(session, job.Token));
+                    }
+                }
             }
-            catch (Exception error)
-            {
-                if (!Exiting) { FinishListening(); ShowMessage("Listening stopped", error.Message); }
-            }
-            finally
-            {
-                if (recorder == session) recorder = null;
-                session.Dispose();
-            }
+            catch (Exception error) { failure = error; }
+            await session.ReleaseSpeechAsync();
+            if (session.UsesNemotron && !Exiting && !sherpaIdle.IsEnabled) sherpaIdle.Start();
+            if (recorder == session) recorder = null;
+            session.Dispose();
+            if (failure != null && !Exiting) { FinishListening(); ShowMessage("Listening stopped", failure.Message); }
+        }
+
+        private static async Task<string> TranscribeAndRelease(ListeningSession session, CancellationToken token)
+        {
+            string transcript = null;
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo failure = null;
+            try { transcript = await session.Transcribe(token).ConfigureAwait(false); }
+            catch (Exception error) { failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error); }
+            await session.ReleaseSpeechAsync().ConfigureAwait(false);
+            if (failure != null) failure.Throw();
+            if (string.IsNullOrWhiteSpace(transcript)) throw new InvalidOperationException("No clear speech was detected. Capture the spoken question and try again.");
+            return transcript;
         }
 
         private void FinishListening()
@@ -310,7 +338,6 @@ namespace Margin
             if (Busy || Listening || Exiting) return;
             Rectangle rectangle = ScreenCapture.Target();
             string path = Path.Combine(library.Scratch, Guid.NewGuid().ToString("N") + ".jpg");
-            bool useLectureNotes = library.Notes.Count > 0;
             sticky.Hide();
             workspace.Hide();
             try
@@ -319,7 +346,7 @@ namespace Margin
                 {
                     await Task.Run(() => ScreenCapture.Save(rectangle, path), job.Token);
                     if (!Exiting && !job.UserCanceled) sticky.Open();
-                    return useLectureNotes ? await ScreenCapture.ReadText(path, library.Work, job.Token) : "";
+                    return await ScreenCapture.ReadText(path, library.Work, job.Token);
                 }, path);
             }
             finally { Cli.TryDelete(path); }
@@ -331,22 +358,32 @@ namespace Margin
             {
                 var settings = library.Preferences.Snapshot();
                 Note[] notes = library.Notes.ToArray();
+                QuestionSession session = library.ActiveSession;
+                bool spoken = Providers.IsAudioSource(source);
                 request = job;
                 try
                 {
+                    speechTranscript.Hide();
                     sticky.Display(stage, null, true);
-                    if (screenshot == null) sticky.Open();
+                    if (screenshot == null) sticky.Open(spoken ? SpeechTranscriptWindow.Space : 0);
                     RefreshControls();
                     string question = await prepare(job);
-                    if (Providers.IsAudioSource(source)) Volatile.Write(ref job.Partial, "**Transcript**\n\n" + question);
+                    if (spoken)
+                    {
+                        question = RoboticsVocabulary.Normalize(question);
+                        speechTranscript.Open(sticky, question, library.Preferences.ExcludeFromCapture);
+                    }
+                    string history = Library.QuestionContext(session, question);
+                    string earlierAnswers = settings.IncludeAnswersInContext ? library.AnswerContext(session, question) : "";
+                    library.RememberQuestion(session, question);
                     job.Stage = "Answering with " + settings.Provider + "…";
-                    string context = notes.Length == 0 ? "" : await Task.Run(() => Library.Context(notes, question), job.Token);
-                    string prompt = Providers.Prompt(question, source, context, settings.Search);
+                    string context = notes.Length == 0 ? "" : await Task.Run(() => Library.Context(notes, question, history), job.Token);
+                    string prompt = Providers.Prompt(question, source, context, settings.Search, history, earlierAnswers);
                     string body = await Task.Run(() => Providers.Answer(settings, prompt, screenshot, library.Work, text => Volatile.Write(ref job.Partial, text), job.Token), job.Token);
                     if (Exiting) return;
                     string label = source == "Screenshot" ? "Question from screenshot" : question;
                     var answer = new Answer { Id = Guid.NewGuid().ToString("N"), Created = DateTime.UtcNow, Source = source, Question = label,
-                        Body = body, Provider = settings.Provider, Model = string.IsNullOrWhiteSpace(settings.Model) ? "CLI default" : settings.Model };
+                        Body = body, SessionId = session.Id, Provider = settings.Provider, Model = string.IsNullOrWhiteSpace(settings.Model) ? "CLI default" : settings.Model };
                     try { library.Add(answer); }
                     catch (Exception error)
                     {
@@ -354,7 +391,7 @@ namespace Margin
                         return;
                     }
                     sticky.Display(Subtitle(answer), answer.Body, false);
-                    workspace.NewAnswer();
+                    workspace.NewAnswer(answer);
                 }
                 catch (Exception error)
                 {
@@ -380,8 +417,11 @@ namespace Margin
         public void OpenAnswer(Answer answer)
         {
             if (Busy) { sticky.Open(); return; }
+            speechTranscript.Hide();
             sticky.Display(Subtitle(answer), answer.Body, false);
-            sticky.Open();
+            bool spoken = Providers.IsAudioSource(answer.Source) && !string.IsNullOrWhiteSpace(answer.Question);
+            sticky.Open(spoken ? SpeechTranscriptWindow.Space : 0);
+            if (spoken) speechTranscript.Open(sticky, answer.Question, library.Preferences.ExcludeFromCapture);
         }
 
         private void ShowMessage(string title, string message)
@@ -409,6 +449,7 @@ namespace Margin
 
         public void Dispose()
         {
+            ReleaseSherpa();
             WhisperWorker.Stop();
             Parakeet.Stop();
             timer.Stop();
@@ -417,11 +458,6 @@ namespace Margin
             tray.ContextMenuStrip.Dispose();
             tray.Dispose();
             trayIcon.Dispose();
-            if (sherpa != null) sherpa.ContinueWith(task =>
-            {
-                if (task.Status == TaskStatus.RanToCompletion) task.Result.Dispose();
-                else if (task.IsFaulted) GC.KeepAlive(task.Exception);
-            }, TaskScheduler.Default);
         }
     }
 }

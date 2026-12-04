@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld('margin', {
   samples: samples => ipcRenderer.send('samples', samples),
   toggle: () => ipcRenderer.send('toggle'),
   close: () => ipcRenderer.send('hide'),
+  newSession: () => ipcRenderer.invoke('new-session'),
+  selectSession: id => ipcRenderer.invoke('select-session', id),
   history: () => ipcRenderer.send('open-history'),
   sticky: id => ipcRenderer.send('open-answer', id),
   copy: text => ipcRenderer.send('copy', text),

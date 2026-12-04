@@ -4,6 +4,8 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Threading;
@@ -40,7 +42,32 @@ namespace Margin
             using (Stream theme = Assembly.GetExecutingAssembly().GetManifestResourceStream("Margin.Theme.xaml"))
                 app.Resources.MergedDictionaries.Add((ResourceDictionary)XamlReader.Load(theme));
             Appearance.Apply("dark");
-            var library = new Library(Path.Combine(folder, "fixture"));
+            var library = new Library(Path.Combine(folder, "fixture", Guid.NewGuid().ToString("N")));
+            var sessionFixture = Path.Combine(folder, "session-fixture", Guid.NewGuid().ToString("N"));
+            var history = new Library(sessionFixture);
+            var first = history.ActiveSession;
+            history.RememberQuestion(first, "What is a robot?");
+            Require(Library.QuestionContext(history.ActiveSession, "What are its components?").Contains("What is a robot?"),
+                "Follow-up did not receive the prior question.");
+            var prior = new Answer { Id = Guid.NewGuid().ToString("N"), SessionId = first.Id,
+                Question = "What is a robot?", Body = "Saved response" };
+            history.Add(prior);
+            Require(!history.Preferences.IncludeAnswersInContext, "Previous answers must be opt-in.");
+            var questions = Library.QuestionContext(history.ActiveSession, "What are its components?");
+            var excerpts = history.AnswerContext(history.ActiveSession, "What are its components?");
+            Require(excerpts.Contains("Saved response"), "The optional answer context did not include this session's answer.");
+            Require(!Providers.Prompt("What are its components?", "Typed", "", false, questions).Contains("Saved response")
+                && Providers.Prompt("What are its components?", "Typed", "", false, questions, excerpts).Contains("Saved response"),
+                "The answer context toggle must control what goes into a provider prompt.");
+            history.NewSession();
+            Require(history.AnswerContext(history.ActiveSession, "What are its components?").Length == 0,
+                "A new session saw an answer from another session.");
+            Require(Library.QuestionContext(history.ActiveSession, "What are its components?").Length == 0,
+                "A new session saw the previous session's questions.");
+            history.SelectSession(first.Id);
+            Require(new Library(sessionFixture).ActiveSession.Questions.Count == 1, "Session questions did not survive reload.");
+            Require(File.ReadAllText(Path.Combine(sessionFixture, "question-sessions.json")).IndexOf("\"Body\"") < 0,
+                "An answer field was saved in the session context.");
             var area = Forms.Screen.FromPoint(Forms.Cursor.Position).WorkingArea;
             var backdrop = new Window { WindowStyle = WindowStyle.None, ShowActivated = false, ShowInTaskbar = false, Topmost = true,
                 ResizeMode = ResizeMode.NoResize, Background = new Media.SolidColorBrush(Media.Color.FromRgb(18, 106, 125)) };
@@ -123,6 +150,25 @@ namespace Margin
                 Appearance.Apply("dark");
                 Pump();
                 SaveWorkspace(workspace, folder, false);
+                var current = library.ActiveSession;
+                library.Add(new Answer { Id = Guid.NewGuid().ToString("N"), SessionId = current.Id,
+                    Source = "Typed", Question = "Visible answer", Body = "Visible response", Created = DateTime.UtcNow });
+                library.NewSession();
+                workspace.Navigate("Answers");
+                Pump();
+                var picker = Find<ComboBox>(workspace);
+                var toggle = Find<CheckBox>(workspace);
+                Require(picker != null && AutomationProperties.GetName(picker) == "Answer session" &&
+                    toggle != null && toggle.IsChecked == false, "The session picker and answer context toggle must be in Answers.");
+                var chosen = typeof(Workspace).GetField("selectedAnswer", BindingFlags.Instance | BindingFlags.NonPublic);
+                Require(chosen.GetValue(workspace) == null, "An empty session showed an answer from another session.");
+                picker.SelectedIndex = 0;
+                Pump();
+                Require(library.ActiveSession.Id == current.Id && ((Answer)chosen.GetValue(workspace)).Question == "Visible answer",
+                    "Selecting a session did not show the matching answer.");
+                toggle = Find<CheckBox>(workspace);
+                toggle.IsChecked = true;
+                Require(new Library(library.Root).Preferences.IncludeAnswersInContext, "The answer context toggle was not saved.");
                 workspace.Hide();
                 library.Preferences.ExcludeFromCapture = true;
                 desktop.RefreshCapturePreference();
@@ -130,6 +176,13 @@ namespace Margin
                 sticky.Open();
                 Pump();
                 VerifyProtection(sticky);
+                var finalTranscript = (SpeechTranscriptWindow)typeof(Desktop).GetField("speechTranscript", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(desktop);
+                sticky.Open(SpeechTranscriptWindow.Space);
+                finalTranscript.Open(sticky, "How does a robot use direct kinematics?", true);
+                Pump();
+                VerifyProtection(finalTranscript);
+                Require(finalTranscript.Top + finalTranscript.Height < sticky.Top, "The speech transcript must sit above the answer.");
+                finalTranscript.Hide();
                 var renderer = Find<WebView2CompositionControl>(sticky);
                 for (int attempt = 0; attempt < 40 && (renderer == null || renderer.CoreWebView2 == null); attempt++)
                 {

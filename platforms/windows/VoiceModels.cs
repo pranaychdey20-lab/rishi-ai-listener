@@ -126,7 +126,7 @@ namespace Margin
             remove = View.Button("Delete", () =>
             {
                 if (MessageBox.Show(owner, "Delete " + model.Name + " from this computer?\n\nAll its files in " + model.Folder + " are removed. You can install it again later.", "Delete voice model", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
-                if (model.Engine == "Whisper") WhisperWorker.Stop();
+                if (model.Engine == "Whisper") WhisperWorker.Release();
                 if (model.Engine == "Parakeet") Parakeet.Stop();
                 try { Directory.Delete(model.Folder, true); }
                 catch (Exception error)

@@ -9,6 +9,7 @@ const { pathToFileURL } = require('node:url');
 const { randomUUID } = require('node:crypto');
 const { answer, executable } = require('./providers.cjs');
 const apiProvider = require('./api.cjs');
+const { newSession, rememberQuestion, sessionContext } = require('./question-sessions.cjs');
 
 const bundleDir = path.resolve(process.execPath, '../../..');
 const outputDir = path.dirname(bundleDir);
@@ -29,7 +30,7 @@ const palette = require('./shared/palette.json');
 const instructions = fs.readFileSync(path.join(__dirname, 'shared/assistant-prompt.txt'), 'utf8').trim();
 const defaults = { theme: 'dark', provider: 'Codex', codexModel: 'gpt-6.2-sol', claudeModel: 'haiku',
   openAiApiModel: '', claudeApiModel: '', openAiApiModels: [], claudeApiModels: [],
-  audio: 'system', engine: 'Sherpa', search: false, overlays: false, answerPrompt: '' };
+  audio: 'system', engine: 'Sherpa', search: false, overlays: false, answerPrompt: '', includeAnswersInContext: false };
 function load(file, fallback) {
   try { return JSON.parse(fs.readFileSync(path.join(dataDir, file), 'utf8')); }
   catch (error) { if (error.code === 'ENOENT') return fallback; throw error; }
@@ -37,6 +38,11 @@ function load(file, fallback) {
 let settings = { ...defaults, ...load('settings.json', {}) };
 let notes = load('notes.json', []);
 let answers = load('answers.json', []);
+let sessionBook = load('question-sessions.json', null);
+let sessionsSaved = Boolean(sessionBook?.sessions?.length);
+if (!sessionBook?.sessions?.length) sessionBook = newSession({ sessions: [] });
+if (!sessionBook.sessions.some(item => item.id === sessionBook.activeId)) sessionBook.activeId = sessionBook.sessions[0].id;
+let savingSessions = Promise.resolve();
 let workspace, listener, transcript, sticky, tray, recording, task, quitting = false, rendererReady = false;
 let dismissed = false, savingPreferences = Promise.resolve();
 let lastError = '';
@@ -46,6 +52,24 @@ async function save(file, value) {
   const temp = target + '.' + randomUUID() + '.tmp';
   try { await writeFile(temp, JSON.stringify(value, null, 2), { mode: 0o600 }); await rename(temp, target); }
   finally { await rm(temp, { force: true }); }
+}
+
+function sessionsState() {
+  return { activeId: sessionBook.activeId, sessions: sessionBook.sessions.map(({ id, name }) => ({ id, name })) };
+}
+
+function updateSessions(update) {
+  const operation = savingSessions.then(async () => {
+    const next = update(sessionBook);
+    if (!sessionsSaved || next !== sessionBook) {
+      await save('question-sessions.json', next);
+      sessionsSaved = true;
+      sessionBook = next;
+    }
+    return sessionsState();
+  });
+  savingSessions = operation.catch(() => {});
+  return operation;
 }
 
 function keyFile(provider) { return provider === 'Claude API' ? 'anthropic-key.bin.json' : 'openai-key.bin.json'; }
@@ -65,7 +89,7 @@ function status() {
   tray?.setToolTip('Rishi · ' + (lastError || text));
 }
 function state() {
-  return { settings, palette, answers, notes: notes.map(({ id, name }) => ({ id, name })),
+  return { settings, palette, answers, ...sessionsState(), notes: notes.map(({ id, name }) => ({ id, name })),
     listening: Boolean(recording), busy: Boolean(task) };
 }
 function makeWindow(mode, options) {
@@ -205,6 +229,7 @@ async function ask(source, prepare) {
   lastError = '';
   let folder;
   const prefs = { ...settings };
+  const currentSession = sessionBook.sessions.find(item => item.id === sessionBook.activeId);
   status();
   showSticky('Preparing an answer…', true);
   try {
@@ -215,16 +240,20 @@ async function ask(source, prepare) {
     const request = image ? 'Read the attached screenshot and answer the visible questions. Say if an essential part is unreadable.'
       : source === 'Typed' ? 'Question:\n' + question
         : 'Answer the question in this speech transcript. It may be Indian-accented English. Identify any unclear number, term or mathematical operator.\n' + question;
-    const context = contextFor(question);
-    const prompt = request + (context ? '\n\nLecture note excerpts:\n' + context : '') +
-      (prefs.search ? '\nSearch only when useful. Keep private lecture notes and transcripts out of search queries.' : '');
+    const { questions, excerpts } = sessionContext(currentSession, question, answers, prefs.includeAnswersInContext);
+    await updateSessions(book => rememberQuestion(book, currentSession.id, question));
+    const context = contextFor(question + ' ' + questions);
+    const prompt = request +
+      (questions ? '\n\nEarlier questions from this session. Use these to resolve references:\n' + questions : '') +
+      (excerpts ? '\n\nEarlier answer excerpts from this session:\n' + excerpts : '') + (context ? '\n\nLecture note excerpts:\n' + context : '') +
+      (prefs.search ? '\nSearch only when useful. Keep private notes, transcripts and prior answers out of search queries.' : '');
     let updated = 0;
     const body = apiProvider.isApi(prefs.provider)
       ? await apiProvider.answer({ settings: prefs, key: readKey(prefs.provider), instructions, prompt, image, signal })
       : await answer({ settings: prefs, prompt, instructions, image, cwd: folder, tools, signal,
       update: value => { if (settings.overlays && Date.now() - updated >= 80) { updated = Date.now(); showSticky(value, true); } } });
     signal.throwIfAborted();
-    const item = { id: randomUUID(), created: new Date().toISOString(), source, question, body, provider: prefs.provider };
+    const item = { id: randomUUID(), created: new Date().toISOString(), source, question, body, provider: prefs.provider, sessionId: currentSession.id };
     const next = [item, ...answers].slice(0, 250);
     await save('answers.json', next);
     answers = next;
@@ -291,8 +320,7 @@ app.whenReady().then(async () => {
     width: 522, height: 87, resizable: false, focusable: false, alwaysOnTop: true, skipTaskbar: true });
   sticky = makeWindow('sticky', { frame: false, width: 470, height: 390, minWidth: 330, minHeight: 215,
     alwaysOnTop: true, skipTaskbar: true, acceptFirstMouse: true });
-  const icon = nativeImage.createFromPath(path.join(__dirname, 'tray.png'));
-  icon.setTemplateImage(true);
+  const icon = nativeImage.createFromPath(path.join(__dirname, 'tray.png')).resize({ width: 18, height: 18 });
   tray = new Tray(icon);
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Open Rishi', click: () => showWorkspace() },
@@ -321,7 +349,7 @@ app.whenReady().then(async () => {
       audio: ['system', 'microphone', 'both'], engine: ['Whisper', 'Sherpa'] })) {
       if (options.includes(value[key])) next[key] = value[key];
     }
-    for (const key of ['search', 'overlays']) if (typeof value[key] === 'boolean') next[key] = value[key];
+    for (const key of ['search', 'overlays', 'includeAnswersInContext']) if (typeof value[key] === 'boolean') next[key] = value[key];
     for (const key of ['answerPrompt', 'codexModel', 'claudeModel'])
       if (typeof value[key] === 'string') next[key] = value[key].trim().slice(0, key === 'answerPrompt' ? 6000 : 150);
     for (const key of ['claude', 'openAi'])
@@ -395,6 +423,11 @@ app.whenReady().then(async () => {
     notes = next;
     return state().notes;
   });
+  handle('new-session', () => updateSessions(newSession));
+  handle('select-session', id => updateSessions(book => {
+    if (!book.sessions.some(item => item.id === id)) throw new Error('Choose an existing session.');
+    return id === book.activeId ? book : { ...book, activeId: id };
+  }));
   handle('ask', question => {
     if (typeof question === 'string' && question.trim()) return ask('Typed', async () => ({ question: question.trim().slice(0, 30000) }));
   });

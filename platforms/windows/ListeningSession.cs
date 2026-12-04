@@ -13,24 +13,36 @@ namespace Margin
         private readonly AudioInput pc, microphone;
         public readonly Task Stopped;
         public readonly Task<bool[]> Started;
+        public event Action PartialChanged;
         private readonly AudioInput[] inputs;
+        public bool UsesNemotron { get; private set; }
+        private readonly bool usesParakeet;
+        private int speechReleased;
         public string SourceName { get { return pc == null ? "Microphone" : microphone == null ? "PC audio" : "PC audio + mic"; } }
         public double Level { get { return inputs.Max(input => input.Level); } }
         public bool StreamsTranscript { get; private set; }
         public string Partial
         {
-            get { return string.Join(" · ", inputs.Select(input => input.Partial).Where(text => text.Length > 0)); }
+            get { return inputs.Length == 1 ? inputs[0].Partial : string.Join(" · ", inputs.Select(input => input.Partial).Where(text => text.Length > 0)); }
         }
         public bool HasAudio { get { return inputs.Any(input => input.HasSignal); } }
 
         public ListeningSession(Library library, Settings settings, Task<SherpaRecognizer> sherpa)
         {
+            UsesNemotron = sherpa != null;
+            usesParakeet = settings.Engine() == "Parakeet";
             StreamsTranscript = sherpa != null || settings.LiveParakeet();
-            if (!settings.MicrophoneOnly) pc = new AudioInput(library, settings, sherpa, false);
-            if (settings.IncludeMicrophone || settings.MicrophoneOnly) microphone = new AudioInput(library, settings, sherpa, true);
+            if (!settings.MicrophoneOnly) pc = new AudioInput(library, settings, sherpa, false, OnPartialChanged);
+            if (settings.IncludeMicrophone || settings.MicrophoneOnly) microphone = new AudioInput(library, settings, sherpa, true, OnPartialChanged);
             inputs = new[] { pc, microphone }.Where(input => input != null).ToArray();
             Started = Task.WhenAll(inputs.Select(input => input.Started));
             Stopped = WaitForCapture();
+        }
+
+        private void OnPartialChanged()
+        {
+            var changed = PartialChanged;
+            if (changed != null) changed();
         }
 
         private async Task WaitForCapture()
@@ -56,6 +68,13 @@ namespace Margin
             return string.Join("\n\n", sections.Where(section => !string.IsNullOrWhiteSpace(section.Text)).Select(section => section.Label + ":\n" + section.Text));
         }
 
+        public async Task ReleaseSpeechAsync()
+        {
+            if (Interlocked.Exchange(ref speechReleased, 1) != 0) return;
+            await Task.WhenAll(inputs.Select(input => input.StopSpeechAsync())).ConfigureAwait(false);
+            if (usesParakeet) await Parakeet.MarkIdleAsync().ConfigureAwait(false);
+        }
+
         public void Dispose()
         {
             foreach (AudioInput input in inputs) input.Dispose();
@@ -64,13 +83,15 @@ namespace Margin
         private sealed class AudioInput : IDisposable
         {
             private readonly AudioCapture capture;
+            private readonly CancellationTokenSource stopSpeech = new CancellationTokenSource();
             private readonly BlockingCollection<float[]> queue;
             private readonly Task<string> streaming;
             private readonly Whisper whisper;
             private readonly bool parakeet;
-            private readonly List<float> heard; // Parakeet live preview: everything heard so far (16 kHz)
-            private readonly Task preview;
+            private readonly LivePreviewAudio heard;
+            private readonly Task preview, liveStartup;
             private readonly string wave, work;
+            private readonly Action partialChanged;
             private string partial = "";
             public readonly Task<bool> Captured;
             public Task<bool> Started { get { return capture.Started; } }
@@ -78,8 +99,9 @@ namespace Margin
             public double Level { get { return capture.Level; } }
             public string Partial { get { return Volatile.Read(ref partial); } }
 
-            public AudioInput(Library library, Settings settings, Task<SherpaRecognizer> sherpa, bool microphone)
+            public AudioInput(Library library, Settings settings, Task<SherpaRecognizer> sherpa, bool microphone, Action partialChanged)
             {
+                this.partialChanged = partialChanged;
                 work = library.Work;
                 bool communications = microphone ? settings.CommunicationsMicrophone : settings.CommunicationsAudio;
                 if (sherpa != null)
@@ -96,40 +118,41 @@ namespace Margin
                     if (settings.LiveParakeet())
                     {
                         // the file is still written for the final, complete transcription; the sound also arrives here as it is heard
-                        heard = new List<float>();
-                        capture = new AudioCapture(wave, communications, microphone, (audio, count) => { lock (heard) for (int i = 0; i < count; i++) heard.Add(audio[i]); });
+                        heard = new LivePreviewAudio();
+                        capture = new AudioCapture(wave, communications, microphone, heard.Append);
                     }
-                    else capture = new AudioCapture(wave, communications, microphone);
+                    else capture = new AudioCapture(wave, communications, microphone, levelQuietSpeech: whisper != null);
                 }
                 Captured = CaptureToEnd();
-                if (heard != null) preview = Task.Run(() => LivePreview(library.Scratch));
+                if (heard != null)
+                {
+                    liveStartup = Task.Run(() => Parakeet.PrepareLive(work, stopSpeech.Token));
+                    preview = Task.Run(() => LivePreview(library.Scratch));
+                }
             }
 
-            /// <summary>Every ~1.5 s, Parakeet reads the last 45 s heard and the live window shows it. Stops when the capture ends.</summary>
+            /// <summary>Decode the buffered opening speech as soon as the live worker is ready.</summary>
             private async Task LivePreview(string scratch)
             {
-                int done = 0;
-                while (!Captured.IsCompleted)
+                await liveStartup.ConfigureAwait(false);
+                var canceled = Task.Delay(Timeout.Infinite, stopSpeech.Token);
+                while (!Captured.IsCompleted && !stopSpeech.IsCancellationRequested)
                 {
-                    await Task.WhenAny(Captured, Task.Delay(1500)).ConfigureAwait(false);
-                    if (Captured.IsCompleted) break;
-                    float[] tail;
-                    lock (heard)
-                    {
-                        if (heard.Count < 16000 || heard.Count - done < 8000) continue; // under a second, or nothing new
-                        done = heard.Count;
-                        int start = Math.Max(0, heard.Count - 45 * 16000);
-                        tail = heard.GetRange(start, heard.Count - start).ToArray();
-                    }
+                    await Task.WhenAny(Captured, canceled, heard.WaitForSpeech()).ConfigureAwait(false);
+                    if (Captured.IsCompleted || stopSpeech.IsCancellationRequested) break;
+                    float[] tail = heard.Take();
+                    if (Captured.IsCompleted || stopSpeech.IsCancellationRequested) break;
                     string file = Path.Combine(scratch, Guid.NewGuid().ToString("N") + "-live.wav");
                     try
                     {
                         Parakeet.SaveWave(file, tail);
-                        string text = await Parakeet.Transcribe(file, work, CancellationToken.None).ConfigureAwait(false);
-                        if (!string.IsNullOrWhiteSpace(text)) Volatile.Write(ref partial, text);
+                        string text = await Parakeet.Transcribe(file, work, stopSpeech.Token).ConfigureAwait(false);
+                        if (!string.IsNullOrWhiteSpace(text)) PublishPartial(text);
                     }
+                    catch (OperationCanceledException) { if (!stopSpeech.IsCancellationRequested) throw; break; }
                     catch (Exception error) { if (!(error is IOException) && !(error is InvalidOperationException) && !(error is UnauthorizedAccessException)) throw; }
                     finally { Cli.TryDelete(file); }
+                    await Task.WhenAny(Captured, Task.Delay(850, stopSpeech.Token)).ConfigureAwait(false);
                 }
             }
 
@@ -144,9 +167,9 @@ namespace Margin
                 SherpaRecognizer recognizer = await ready.ConfigureAwait(false);
                 using (var stream = recognizer.OpenStream())
                 {
-                    float[] batch = new float[3200];
+                    float[] batch = new float[1280];
                     int length = 0;
-                    foreach (float[] packet in queue.GetConsumingEnumerable())
+                    foreach (float[] packet in queue.GetConsumingEnumerable(stopSpeech.Token))
                     {
                         int offset = 0;
                         while (offset < packet.Length)
@@ -156,13 +179,20 @@ namespace Margin
                             offset += count;
                             length += count;
                             if (length != batch.Length) continue;
-                            Volatile.Write(ref partial, stream.Accept(batch, length));
+                            PublishPartial(stream.Accept(batch, length));
                             length = 0;
                         }
                     }
                     if (length > 0) stream.Accept(batch, length);
                     return stream.Finish();
                 }
+            }
+
+            private void PublishPartial(string value)
+            {
+                if (value == Partial) return;
+                Volatile.Write(ref partial, value);
+                partialChanged();
             }
 
             public void Stop() { capture.Stop(); }
@@ -181,13 +211,28 @@ namespace Margin
                         return await streaming.ConfigureAwait(false);
                     }
                 }
-                if (preview != null) { try { await preview.ConfigureAwait(false); } catch (Exception) { } } // the last preview finishes first
+                if (preview != null)
+                {
+                    using (cancellation.Register(() => stopSpeech.Cancel()))
+                        try { await preview.ConfigureAwait(false); } catch (Exception error) { System.Diagnostics.Trace.WriteLine(error.Message); }
+                    cancellation.ThrowIfCancellationRequested();
+                }
                 if (parakeet) return await Parakeet.Transcribe(wave, work, cancellation).ConfigureAwait(false);
                 return await whisper.Transcribe(wave, work, cancellation).ConfigureAwait(false);
             }
 
+            public async Task StopSpeechAsync()
+            {
+                stopSpeech.Cancel();
+                var tasks = new[] { streaming, liveStartup, preview }.Where(task => task != null);
+                try { await Task.WhenAll(tasks).ConfigureAwait(false); }
+                catch (OperationCanceledException) { }
+                catch (Exception error) { System.Diagnostics.Trace.WriteLine(error.Message); }
+            }
+
             public void Dispose()
             {
+                stopSpeech.Dispose();
                 capture.Dispose();
                 if (wave != null) Cli.TryDelete(wave);
                 if (streaming != null) streaming.ContinueWith(task =>

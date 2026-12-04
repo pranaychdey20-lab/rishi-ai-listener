@@ -18,6 +18,7 @@ namespace Margin
         private static readonly Lazy<string> Runtime = new Lazy<string>(() => HasNemotron ? NemotronRuntime.Value : FindRuntime(Path.Combine(Folder, "runtime")));
         private static readonly Lazy<IntPtr> Module = new Lazy<IntPtr>(LoadRuntime);
         private readonly object gate = new object();
+        private readonly bool usesEndpoints;
         private IntPtr recognizer;
         private int streams;
         private bool disposeRequested;
@@ -35,6 +36,7 @@ namespace Margin
             if (!Installed) throw new InvalidOperationException("Run Setup-Voice.ps1 -Engine Sherpa to download local streaming transcription.");
             if (Module.Value == IntPtr.Zero) throw new InvalidOperationException("The local Sherpa-ONNX runtime did not load.");
             bool nemotron = HasNemotron;
+            usesEndpoints = !nemotron;
             decodingMethod = decodingMethod ?? (nemotron ? "modified_beam_search" : "greedy_search");
             if (threads == 0) threads = nemotron ? 4 : 2;
             if (Marshal.PtrToStringAnsi(Api.SherpaOnnxGetVersionStr()) != (nemotron ? "2.0.3" : "1.12.28"))
@@ -49,7 +51,7 @@ namespace Margin
                     SampleRate = 16000, FeatureDimensions = 80,
                     Model = new ModelConfig { Encoder = paths[0], Decoder = paths[1], Joiner = paths[2], Tokens = paths[3], Threads = threads,
                         Provider = Utf8("cpu", strings), ModelType = nemotron ? IntPtr.Zero : Utf8("zipformer2", strings) },
-                    DecodingMethod = Utf8(decodingMethod, strings), MaximumPaths = 4, EnableEndpoint = 1,
+                    DecodingMethod = Utf8(decodingMethod, strings), MaximumPaths = 4, EnableEndpoint = usesEndpoints ? 1 : 0,
                     TrailingSilence = 2.4f, TrailingSpeechSilence = 1.2f, MaximumUtterance = 30f
                 };
                 recognizer = Api.SherpaOnnxCreateOnlineRecognizer(ref config);
@@ -108,6 +110,7 @@ namespace Margin
             private readonly SherpaRecognizer owner;
             private readonly StringBuilder completed = new StringBuilder();
             private IntPtr stream;
+            private string partial = "";
 
             public Stream(SherpaRecognizer owner, IntPtr stream)
             {
@@ -121,15 +124,16 @@ namespace Margin
                 lock (owner.gate)
                 {
                     Api.SherpaOnnxOnlineStreamAcceptWaveform(stream, rate, samples, count);
-                    Decode();
+                    if (!Decode()) return partial;
                     string current = Text();
+                    if (!owner.usesEndpoints) return partial = current;
                     if (Api.SherpaOnnxOnlineStreamIsEndpoint(owner.recognizer, stream) != 0)
                     {
                         if (current.Length > 0) completed.AppendLine(current);
                         Api.SherpaOnnxOnlineStreamReset(owner.recognizer, stream);
                         current = "";
                     }
-                    return completed.ToString() + current;
+                    return partial = completed.ToString() + current;
                 }
             }
 
@@ -144,10 +148,12 @@ namespace Margin
                 }
             }
 
-            private void Decode()
+            private bool Decode()
             {
-                while (Api.SherpaOnnxIsOnlineStreamReady(owner.recognizer, stream) != 0)
-                    Api.SherpaOnnxDecodeOnlineStream(owner.recognizer, stream);
+                if (Api.SherpaOnnxIsOnlineStreamReady(owner.recognizer, stream) == 0) return false;
+                do { Api.SherpaOnnxDecodeOnlineStream(owner.recognizer, stream); }
+                while (Api.SherpaOnnxIsOnlineStreamReady(owner.recognizer, stream) != 0);
+                return true;
             }
 
             private string Text()

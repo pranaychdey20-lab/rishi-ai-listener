@@ -126,8 +126,10 @@ try {
         public async Task<string> Transcribe(string wave, string work, CancellationToken cancellation)
         {
             if (!Ready) throw new InvalidOperationException("Run Setup-Voice.ps1 to enable local transcription.");
+            // Timestamp decoding without segment-to-segment prompt history prevents repeated phrases on long recordings.
+            bool longRecording = new FileInfo(wave).Length > 44 + 30 * 32000;
             string dll = WorkerLibrary;
-            if (dll != null && File.Exists(dll))
+            if (new FileInfo(wave).Length <= 64L * 1024 * 1024 && dll != null && File.Exists(dll))
             {
                 string cached = await WhisperWorker.Request(dll, Path.GetFullPath(model), Cache(work), work, wave, cancellation).ConfigureAwait(false);
                 if (cached != null) return Clean(cached);
@@ -135,8 +137,10 @@ try {
             string output = Path.ChangeExtension(wave, null);
             try
             {
-                string[] args = { "-m", Path.GetFullPath(model), "-f", wave, "-l", "en", "-t",
-                    Math.Max(2, Math.Min(8, Environment.ProcessorCount / 2)).ToString(), "-nt", "-np", "-otxt", "-of", output };
+                var args = new System.Collections.Generic.List<string> { "-m", Path.GetFullPath(model), "-f", wave, "-l", "en", "-t",
+                    Math.Max(2, Math.Min(8, Environment.ProcessorCount / 2)).ToString(), "-np", "-otxt", "-of", output };
+                if (longRecording) args.AddRange(new[] { "-mc", "0" });
+                else args.Add("-nt");
                 Cli.Result result = null;
                 if (cudaExecutable != null)
                 {
@@ -160,20 +164,6 @@ try {
             finally { Cli.TryDelete(output + ".txt"); }
         }
 
-        public void Warm(string work)
-        {
-            string dll = WorkerLibrary;
-            if (dll == null || !File.Exists(dll)) return;
-            Task.Run(async () =>
-            {
-                using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
-                    try { await WhisperWorker.Request(dll, Path.GetFullPath(model), Cache(work), work, null, timeout.Token).ConfigureAwait(false); }
-                    catch (OperationCanceledException) { }
-                    catch (IOException) { }
-                    catch (UnauthorizedAccessException) { }
-            });
-        }
-
         private static string Cache(string work) { return Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(work), "cuda-cache")).FullName; }
 
         private static string Clean(string text)
@@ -191,16 +181,17 @@ try {
         public Task<bool> Started { get { return startedCapture.Task; } }
         public double Level { get { return level / 1000.0; } }
 
-        public AudioCapture(string path, bool communications, bool microphone = false, Action<float[], int> samples = null)
+        public AudioCapture(string path, bool communications, bool microphone = false, Action<float[], int> samples = null,
+            bool levelQuietSpeech = false)
         {
             CancellationToken token = stop.Token;
-            Recording = Task.Run(() => Record(path, communications, microphone, samples, token));
+            Recording = Task.Run(() => Record(path, communications, microphone, samples, levelQuietSpeech, token));
         }
 
         public void Stop() { stop.Cancel(); }
         public void Dispose() { stop.Cancel(); stop.Dispose(); }
 
-        private bool Record(string path, bool communications, bool microphone, Action<float[], int> samples, CancellationToken cancellation)
+        private bool Record(string path, bool communications, bool microphone, Action<float[], int> samples, bool levelQuietSpeech, CancellationToken cancellation)
         {
             IMMDeviceEnumerator enumerator = null;
             IMMDevice device = null;
@@ -217,7 +208,8 @@ try {
                 device.Activate(ref clientId, 23, IntPtr.Zero, out instance);
                 client = (IAudioClient)instance;
                 client.GetMixFormat(out format);
-                var converter = new WaveConverter(format);
+                // Count quiet microphone packets as audio without dropping or changing any live samples.
+                var converter = new WaveConverter(format, microphone ? LivePreviewAudio.QuietFloor : .002);
                 client.Initialize(0, microphone ? 0u : 0x00020000u, 10000000, 0, format, IntPtr.Zero);
                 Guid captureId = typeof(IAudioCaptureClient).GUID;
                 client.GetService(ref captureId, out instance);
@@ -229,13 +221,13 @@ try {
                     started = true;
                     startedCapture.TrySetResult(true);
                     var elapsed = Stopwatch.StartNew();
-                    long endsAt = 180000;
+                    long endsAt = long.MaxValue;
                     bool stopping = false;
                     while (elapsed.ElapsedMilliseconds < endsAt)
                     {
                         if (!stopping && cancellation.IsCancellationRequested)
                         {
-                            endsAt = Math.Min(endsAt, elapsed.ElapsedMilliseconds + 240);
+                            endsAt = elapsed.ElapsedMilliseconds + 240;
                             stopping = true;
                         }
                         uint next;
@@ -257,7 +249,8 @@ try {
                     if (output != null)
                     {
                         int dataLength = checked((int)output.BaseStream.Length - 44);
-                        if (microphone && converter.HasSignal) RaiseQuietMicrophone(output.BaseStream, dataLength, converter.Peak);
+                        if (microphone && converter.HasSignal)
+                            RaiseQuietMicrophone(output.BaseStream, dataLength, converter.Peak, levelQuietSpeech);
                         output.BaseStream.Position = 0;
                         WriteHeader(output, dataLength);
                     }
@@ -281,11 +274,14 @@ try {
             }
         }
 
-        private static void RaiseQuietMicrophone(Stream wave, int length, double peak)
+        internal static void RaiseQuietMicrophone(Stream wave, int length, double peak, bool levelQuietSpeech)
         {
-            double gain = Math.Min(8, 0.6 / peak);
-            if (gain <= 1 || length <= 0) return;
-            var buffer = new byte[16384];
+            // Whisper benefits from levelling quiet phrases individually. For a normal-volume
+            // recording, keep the existing whole-file gain and leave loud recordings alone.
+            bool quiet = levelQuietSpeech && peak < .35;
+            double gain = quiet ? 1 : Math.Min(8, .6 / peak);
+            if (gain <= 1 && !quiet || length <= 0) return;
+            var buffer = new byte[quiet ? 2 * 1280 : 16384];
             wave.Position = 44;
             while (length > 0)
             {
@@ -297,9 +293,20 @@ try {
                     if (next == 0) throw new EndOfStreamException("The microphone recording was incomplete.");
                     read += next;
                 }
+                if (quiet)
+                {
+                    int blockPeak = 0;
+                    for (int offset = 0; offset < size; offset += 2)
+                        blockPeak = Math.Max(blockPeak, Math.Abs(ReadPcm16(buffer, offset)));
+                    if (blockPeak >= .00035 * 32768)
+                    {
+                        double target = Math.Max(1, Math.Min(12, .19 * 32768 / blockPeak));
+                        gain = Math.Min(target, gain + .7 * (target - gain));
+                    }
+                }
                 for (int offset = 0; offset < size; offset += 2)
                 {
-                    short sample = (short)(buffer[offset] | buffer[offset + 1] << 8);
+                    int sample = ReadPcm16(buffer, offset);
                     int raised = (int)Math.Max(short.MinValue, Math.Min(short.MaxValue, Math.Round(sample * gain)));
                     buffer[offset] = (byte)raised;
                     buffer[offset + 1] = (byte)(raised >> 8);
@@ -308,6 +315,11 @@ try {
                 wave.Write(buffer, 0, size);
                 length -= size;
             }
+        }
+
+        private static int ReadPcm16(byte[] buffer, int offset)
+        {
+            return (short)(buffer[offset] | buffer[offset + 1] << 8);
         }
 
         internal static void WriteHeader(BinaryWriter writer, int dataLength)
@@ -328,6 +340,8 @@ try {
 
         internal sealed class WaveConverter
         {
+            private byte[] inputBuffer, pcmBuffer;
+            private readonly double signalFloor;
             private readonly int channels, rate, alignment, bytesPerSample;
             private readonly bool floating;
             private long phase;
@@ -336,8 +350,9 @@ try {
             public bool HasSignal { get; private set; }
             public double Peak { get; private set; }
 
-            public WaveConverter(IntPtr format)
+            public WaveConverter(IntPtr format, double signalFloor = .002)
             {
+                this.signalFloor = signalFloor;
                 int tag = (ushort)Marshal.ReadInt16(format);
                 channels = Marshal.ReadInt16(format, 2);
                 rate = Marshal.ReadInt32(format, 4);
@@ -352,9 +367,15 @@ try {
             public double Write(IntPtr data, int frames, bool silent, BinaryWriter writer, Action<float[], int> samples)
             {
                 int length = checked(frames * alignment);
-                byte[] buffer = silent ? null : new byte[length];
-                if (!silent) Marshal.Copy(data, buffer, 0, length);
-                float[] converted = samples == null ? null : new float[(int)((phase + (long)frames * 16000) / rate)];
+                if (!silent)
+                {
+                    if (inputBuffer == null || inputBuffer.Length < length) inputBuffer = new byte[length];
+                    Marshal.Copy(data, inputBuffer, 0, length);
+                }
+                byte[] buffer = inputBuffer;
+                int outputCount = (int)((phase + (long)frames * 16000) / rate);
+                if (writer != null && (pcmBuffer == null || pcmBuffer.Length < 2 * outputCount)) pcmBuffer = new byte[2 * outputCount];
+                float[] converted = samples == null ? null : new float[outputCount];
                 int offsetOut = 0;
                 double peak = 0;
                 for (int frame = 0; frame < frames; frame++)
@@ -379,15 +400,22 @@ try {
                     if (phase >= rate)
                     {
                         double average = Math.Max(-1, Math.Min(1, sum / count));
-                        if (writer != null) writer.Write((short)(average * 32767));
-                        if (converted != null) converted[offsetOut++] = (float)average;
+                        if (writer != null)
+                        {
+                            short pcm = (short)(average * 32767);
+                            pcmBuffer[2 * offsetOut] = (byte)pcm;
+                            pcmBuffer[2 * offsetOut + 1] = (byte)(pcm >> 8);
+                        }
+                        if (converted != null) converted[offsetOut] = (float)average;
+                        offsetOut++;
                         phase -= rate;
                         sum = 0;
                         count = 0;
                     }
                 }
-                if (offsetOut > 0) samples(converted, offsetOut);
-                if (peak > 0.002) HasSignal = true;
+                if (writer != null && offsetOut > 0) writer.Write(pcmBuffer, 0, offsetOut * 2);
+                if (converted != null && offsetOut > 0) samples(converted, offsetOut);
+                if (peak > signalFloor) HasSignal = true;
                 Peak = Math.Max(Peak, peak);
                 return peak;
             }

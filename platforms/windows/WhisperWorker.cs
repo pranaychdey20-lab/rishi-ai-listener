@@ -8,7 +8,7 @@ using System.Threading.Tasks;
 
 namespace Margin
 {
-    // A private pipe keeps the GPU model warm without listening on a network port.
+    // The private pipe retains an already used CUDA model for a bounded idle interval.
     internal static class WhisperWorker
     {
         private static readonly SemaphoreSlim Gate = new SemaphoreSlim(1);
@@ -16,9 +16,9 @@ namespace Margin
         private static StreamWriter input;
         private static bool unavailable, exiting;
         private static readonly CancellationTokenSource shutdown = new CancellationTokenSource();
-        private static readonly Timer idle = new Timer(ReleaseIdleWorker);
-        private static long lastUse;
-        private const int IdleMilliseconds = 120000;
+        internal const int IdleMilliseconds = 10 * 60 * 1000;
+        private static readonly Timer idle = new Timer(Expire);
+        private static long idleSince;
 
         public static async Task<string> Request(string dll, string model, string cache, string work, string wave, CancellationToken cancellation)
         {
@@ -29,6 +29,8 @@ namespace Margin
                 try
                 {
                     if (unavailable || exiting) return null;
+                    idle.Change(Timeout.Infinite, Timeout.Infinite);
+                    idleSince = 0;
                     if (child != null && child.HasExited) CloseChild();
                     if (child == null)
                     {
@@ -38,7 +40,6 @@ namespace Margin
                         input = Cli.Input(child);
                         if (await Read(token).ConfigureAwait(false) != "READY") throw new IOException("Whisper worker failed to initialize.");
                     }
-                    if (wave == null) return null;
                     await input.WriteLineAsync(Convert.ToBase64String(Encoding.UTF8.GetBytes(wave))).ConfigureAwait(false);
                     string line = await Read(token).ConfigureAwait(false);
                     if (line == null || !line.StartsWith("OK ", StringComparison.Ordinal)) throw new IOException("Whisper worker did not return a transcript.");
@@ -54,8 +55,11 @@ namespace Margin
                 }
                 finally
                 {
-                    lastUse = Stopwatch.GetTimestamp();
-                    if (child != null && !exiting) idle.Change(IdleMilliseconds, Timeout.Infinite);
+                    if (child != null && !exiting)
+                    {
+                        idleSince = Stopwatch.GetTimestamp();
+                        idle.Change(IdleMilliseconds, Timeout.Infinite);
+                    }
                     Gate.Release();
                 }
             }
@@ -77,20 +81,30 @@ namespace Margin
             if (child == null) return;
             Cli.Kill(child);
             if (input != null) try { input.Dispose(); } catch (IOException) { }
+            child.WaitForExit(1500);
             child.Dispose();
             child = null;
             input = null;
         }
 
-        private static void ReleaseIdleWorker(object state)
+        private static void Expire(object state)
         {
             if (!Gate.Wait(0)) return;
             try
             {
-                long milliseconds = (Stopwatch.GetTimestamp() - lastUse) * 1000 / Stopwatch.Frequency;
-                if (child != null && milliseconds >= IdleMilliseconds) CloseChild();
-                else if (child != null && !exiting) idle.Change((int)(IdleMilliseconds - milliseconds), Timeout.Infinite);
+                if (child == null || idleSince == 0) return;
+                long age = (Stopwatch.GetTimestamp() - idleSince) * 1000 / Stopwatch.Frequency;
+                if (age >= IdleMilliseconds) CloseChild();
+                else idle.Change((int)(IdleMilliseconds - age), Timeout.Infinite);
             }
+            finally { Gate.Release(); }
+        }
+
+        public static void Release()
+        {
+            idle.Change(Timeout.Infinite, Timeout.Infinite);
+            if (!Gate.Wait(0)) return;
+            try { CloseChild(); }
             finally { Gate.Release(); }
         }
 
@@ -98,10 +112,7 @@ namespace Margin
         {
             exiting = true;
             shutdown.Cancel();
-            idle.Change(Timeout.Infinite, Timeout.Infinite);
-            if (!Gate.Wait(0)) return;
-            try { CloseChild(); }
-            finally { Gate.Release(); }
+            Release();
         }
 
         public static void Run(string dll, string model)
@@ -139,7 +150,13 @@ namespace Margin
                         if (state == IntPtr.Zero) return;
                         try
                         {
-                            if (Api.whisper_full_with_state(context, state, parameters, samples, samples.Length) != 0) return;
+                            var options = parameters;
+                            if (samples.Length > 30 * 16000)
+                            {
+                                options.NoTimestamps = 0;
+                                options.TextContext = 0;
+                            }
+                            if (Api.whisper_full_with_state(context, state, options, samples, samples.Length) != 0) return;
                             var text = new StringBuilder();
                             int count = Api.whisper_full_n_segments_from_state(state);
                             for (int i = 0; i < count; i++) text.AppendLine(ReadUtf8(Api.whisper_full_get_segment_text_from_state(state, i)));
@@ -178,7 +195,7 @@ namespace Margin
                         input.BaseStream.Position += 6;
                         pcm = input.ReadInt16() == 16;
                     }
-                    if (type == 0x61746164u && pcm && size > 0 && size <= 5760000 && (size & 1) == 0)
+                    if (type == 0x61746164u && pcm && size > 0 && size <= 64 * 1024 * 1024 && (size & 1) == 0)
                     {
                         var samples = new float[size / 2];
                         for (int i = 0; i < samples.Length; i++) samples[i] = input.ReadInt16() / 32768f;

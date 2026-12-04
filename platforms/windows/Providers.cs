@@ -166,12 +166,14 @@ namespace Margin
                 : Instructions + "\n\nThe user set these preferences for how answers should be written:\n" + settings.AnswerPrompt.Trim();
         }
 
-        public static string Prompt(string question, string source, string context, bool web)
+        public static string Prompt(string question, string source, string context, bool web, string earlierQuestions = "", string earlierAnswers = "")
         {
             string request = source == "Screenshot" ? "Read the attached screenshot and answer the visible question(s). If something essential is unreadable, say what is missing."
                 : IsAudioSource(source) ? "Answer the question in this speech transcript. It may contain separate PC audio and microphone sections or Indian-accented English. If a key number, term or operator is unclear, identify it explicitly. If there is no clear question, say so. Transcript:\n" + question
                 : "Question:\n" + question;
-            return request + (web ? "\nSearch the web only when useful for a current fact or missing reference. Keep private note and transcript text out of search queries."
+            return request + (earlierQuestions.Length == 0 ? "" :
+                "\n\nEarlier questions from this session. Use them to resolve references in the current question:\n" + earlierQuestions) + (earlierAnswers.Length == 0 ? "" :
+                "\n\nEarlier answer excerpts from this session. Use them as background for this follow-up:\n" + earlierAnswers) + (web ? "\nSearch the web only when useful for a current fact or missing reference. Keep private notes, transcripts and prior answers out of search queries."
                 : "\nUse the available context and your knowledge.") + (context.Length == 0 ? "" : "\n\nLecture note excerpts:\n" + context);
         }
 
