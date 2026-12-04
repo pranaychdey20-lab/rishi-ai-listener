@@ -13,5 +13,6 @@ if (!(Test-Path -LiteralPath (Join-Path $package 'lib\net462\Microsoft.Web.WebVi
     if ($LASTEXITCODE -ne 0) { throw 'Could not download the WebView2 SDK.' }
     Expand-Archive -LiteralPath $archive -DestinationPath $package -Force
 }
-& npm.cmd install --prefix $root --cache $cache --ignore-scripts --no-audit --no-fund
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'dependencies\answer-renderer\package.json'),(Join-Path $PSScriptRoot 'dependencies\answer-renderer\package-lock.json') -Destination $root -Force
+& npm.cmd ci --prefix $root --cache $cache --ignore-scripts --no-audit --no-fund
 if ($LASTEXITCODE -ne 0) { throw 'Could not download the local answer renderer packages.' }

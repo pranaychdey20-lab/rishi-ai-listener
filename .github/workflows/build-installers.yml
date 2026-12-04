@@ -1,0 +1,98 @@
+name: Build release installers
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Prepare the answer renderer
+        shell: pwsh
+        run: ./Setup-AnswerView.ps1
+      - name: Build Rishi
+        shell: pwsh
+        run: ./Build.ps1
+      - name: Package the portable installer
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'rishi-windows'
+          New-Item -ItemType Directory -Path $stage,release-assets | Out-Null
+          Copy-Item -LiteralPath Windows -Destination $stage -Recurse
+          Copy-Item -LiteralPath 'Install Rishi.cmd','Install-Rishi.ps1','Setup-Voice.ps1','README.md','LICENSE' -Destination $stage
+          Compress-Archive -Path "$stage/*" -DestinationPath release-assets/Rishi-Windows.zip
+          Copy-Item -LiteralPath Windows/Rishi.exe,installers/Rishi-Setup-Windows.cmd -Destination release-assets
+          $package = [IO.Compression.ZipFile]::OpenRead((Resolve-Path 'release-assets/Rishi-Windows.zip').Path)
+          try {
+              foreach ($entry in 'Windows/Rishi.exe','Windows/WebView2Loader.dll','Windows/answer-view/index.html','Install-Rishi.ps1','Setup-Voice.ps1') {
+                  if (!$package.GetEntry($entry)) { throw "Missing release ZIP entry $entry" }
+              }
+          } finally { $package.Dispose() }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installers
+          path: release-assets/*
+          if-no-files-found: error
+          compression-level: 0
+
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+            bundle: Rishi-Apple-Silicon.zip
+          - runner: macos-15-intel
+            arch: x64
+            bundle: Rishi-Intel.zip
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare the answer renderer
+        run: |
+          mkdir -p tools/answer-packages
+          cp dependencies/answer-renderer/package*.json tools/answer-packages/
+          npm ci --prefix tools/answer-packages --ignore-scripts --no-audit --no-fund
+      - name: Build the Mac app archive
+        run: |
+          for file in platforms/macos/*.js platforms/macos/*.cjs; do node --check "$file"; done
+          python platforms/macos/build.py "${{ matrix.arch }}"
+      - name: Verify the app and installer
+        env:
+          ARCHIVE: ${{ matrix.bundle }}
+        run: |
+          mkdir -p release-assets "$RUNNER_TEMP/rishi"
+          ditto -x -k "macOS/$ARCHIVE" "$RUNNER_TEMP/rishi"
+          /usr/bin/lipo -verify_arch "$(uname -m)" "$RUNNER_TEMP/rishi/Rishi.app/Contents/MacOS/Electron"
+          /usr/bin/lipo -verify_arch "$(uname -m)" "$RUNNER_TEMP/rishi/Rishi.app/Contents/Resources/app/voice/bin/whisper-cli"
+          for script in "$RUNNER_TEMP/rishi/"*.command; do
+            test -x "$script"
+            /bin/bash -n "$script"
+          done
+          cp "macOS/$ARCHIVE" release-assets/
+          if [ "$(uname -m)" = arm64 ]; then
+            /bin/bash -n installers/Rishi-Setup-Mac.command
+            cp installers/Rishi-Setup-Mac.command release-assets/
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}-installer
+          path: release-assets/*
+          if-no-files-found: error
+          compression-level: 0
