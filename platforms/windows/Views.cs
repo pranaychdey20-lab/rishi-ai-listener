@@ -85,13 +85,13 @@ namespace Margin
             return Card(text, "Paper", new Thickness(8, 3, 8, 4), 6);
         }
 
-        public static void ConfigureWindow(Window window, bool resize, string edge = "Edge")
+        public static void ConfigureWindow(Window window, bool resize, string edge = "Edge", bool glass = true)
         {
             window.ShowInTaskbar = false;
             window.WindowStyle = WindowStyle.None;
             window.ResizeMode = resize ? ResizeMode.CanResize : ResizeMode.NoResize;
             var chrome = new WindowChrome { CaptionHeight = 0, CornerRadius = new CornerRadius(13),
-                ResizeBorderThickness = new Thickness(resize ? 5 : 0), GlassFrameThickness = new Thickness(1), UseAeroCaptionButtons = false };
+                ResizeBorderThickness = new Thickness(resize ? 5 : 0), GlassFrameThickness = new Thickness(glass ? 1 : 0), UseAeroCaptionButtons = false };
             WindowChrome.SetWindowChrome(window, chrome);
             window.SourceInitialized += (sender, args) =>
             {
@@ -128,7 +128,7 @@ namespace Margin
         public static bool PrepareFloatingOverlay(Window window, bool excludeFromCapture)
         {
             new WindowInteropHelper(window).EnsureHandle();
-            return !excludeFromCapture || Native.ApplyCapturePreference(window, true);
+            return Native.ApplyCapturePreference(window, excludeFromCapture) || !excludeFromCapture;
         }
 
         public static void Draggable(Window window, FrameworkElement element)
@@ -253,7 +253,7 @@ namespace Margin
             MinHeight = 260;
             ShowActivated = false;
             Topmost = true;
-            View.ConfigureWindow(this, true);
+            View.ConfigureWindow(this, true, glass: false);
             var root = View.Layout(View.Auto, View.Auto, View.Fill, View.Auto);
             root.Margin = new Thickness(15, 8, 15, 12);
             var head = new DockPanel { LastChildFill = true, Background = Brushes.Transparent, Margin = new Thickness(0, 0, 0, 6) };

@@ -12,6 +12,17 @@ using System.Xml.Linq;
 
 namespace Margin
 {
+    public sealed class ApiConnection
+    {
+        public string Endpoint { get; set; }
+        public string Model { get; set; }
+        public string[] Models { get; set; }
+        public bool Bearer { get; set; }
+        public bool Responses { get; set; }
+
+        public ApiConnection Snapshot() { return (ApiConnection)MemberwiseClone(); }
+    }
+
     public sealed class Settings
     {
         public string Provider { get; set; }
@@ -19,8 +30,13 @@ namespace Margin
         public string ClaudeModel { get; set; }
         public string OpenAiApiModel { get; set; }
         public string ClaudeApiModel { get; set; }
+        public string GroqApiModel { get; set; }
+        public string[] GroqApiModels { get; set; }
         public string[] OpenAiApiModels { get; set; }
         public string[] ClaudeApiModels { get; set; }
+        public ApiConnection OpenAiCompatible { get; set; }
+        public ApiConnection AnthropicCompatible { get; set; }
+        public Dictionary<string, string> ReasoningEffort { get; set; }
         public bool Search { get; set; }
         public bool ExcludeFromCapture { get; set; }
         public bool CommunicationsAudio { get; set; }
@@ -41,6 +57,9 @@ namespace Margin
         public Settings()
         {
             Provider = "Codex";
+            OpenAiCompatible = new ApiConnection();
+            AnthropicCompatible = new ApiConnection();
+            ReasoningEffort = new Dictionary<string, string>();
             CodexModel = "gpt-6.2-sol";
             ClaudeModel = "haiku";
             ExcludeFromCapture = true;
@@ -50,9 +69,48 @@ namespace Margin
             Theme = "dark";
         }
 
-        public string Model { get { return Provider == "Claude API" ? ClaudeApiModel : Provider == "OpenAI API" ? OpenAiApiModel : Provider == "Claude" ? ClaudeModel : CodexModel; } }
-        public string[] ApiModels { get { return (Provider == "Claude API" ? ClaudeApiModels : OpenAiApiModels) ?? new string[0]; } }
-        public Settings Snapshot() { return (Settings)MemberwiseClone(); }
+        public ApiConnection Connection(string provider)
+        {
+            if (provider == "OpenAI-compatible API") return OpenAiCompatible;
+            if (provider == "Anthropic-compatible API") return AnthropicCompatible;
+            return null;
+        }
+
+        public string Effort()
+        {
+            string value;
+            return ReasoningEffort.TryGetValue(Provider, out value) ? value : "default";
+        }
+
+        public string Model
+        {
+            get
+            {
+                var custom = Connection(Provider);
+                if (custom != null) return custom.Model;
+                return Provider == "Groq API" ? GroqApiModel : Provider == "Claude API" ? ClaudeApiModel :
+                    Provider == "OpenAI API" ? OpenAiApiModel : Provider == "Claude" ? ClaudeModel : CodexModel;
+            }
+        }
+
+        public string[] ApiModels
+        {
+            get
+            {
+                var custom = Connection(Provider);
+                return (custom != null ? custom.Models : Provider == "Groq API" ? GroqApiModels :
+                    Provider == "Claude API" ? ClaudeApiModels : OpenAiApiModels) ?? new string[0];
+            }
+        }
+
+        public Settings Snapshot()
+        {
+            var copy = (Settings)MemberwiseClone();
+            copy.OpenAiCompatible = OpenAiCompatible.Snapshot();
+            copy.AnthropicCompatible = AnthropicCompatible.Snapshot();
+            copy.ReasoningEffort = new Dictionary<string, string>(ReasoningEffort);
+            return copy;
+        }
     }
 
     public sealed class Note
@@ -234,16 +292,13 @@ namespace Margin
 
         private async Task<string> ReadPdf(string path, CancellationToken cancellation)
         {
-            string python = Cli.Find("python");
-            if (python == null) throw new InvalidOperationException("PDF import needs Python with pypdf. Install it or import a text copy.");
-            string localModule = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, @"..\tools\pdf"));
-            string script = "import sys\nsys.path.insert(0, sys.argv[2])\nfrom pypdf import PdfReader\nfor i,page in enumerate(PdfReader(sys.argv[1]).pages,1):\n text=page.extract_text() or ''\n if text.strip(): print('Page '+str(i)+'\\n'+text+'\\n')";
-            var result = await Cli.Run(python, new[] { "-B", "-X", "utf8", "-c", script, path, localModule }, Work, null, cancellation);
+            string python = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "pdf", "python.exe");
+            if (!File.Exists(python))
+                throw new InvalidOperationException("PDF import is missing. Open Install Rishi to repair this copy automatically.");
+            string script = "from pypdf import PdfReader\nimport sys\nfor i,page in enumerate(PdfReader(sys.argv[1]).pages,1):\n text=page.extract_text() or ''\n if text.strip(): print('Page '+str(i)+'\\n'+text+'\\n')";
+            var result = await Cli.Run(python, new[] { "-I", "-B", "-X", "utf8", "-c", script, path }, Work, null, cancellation);
             if (result.Code != 0)
-            {
-                if (result.Error.Contains("No module named 'pypdf'")) throw new InvalidOperationException("Run Setup-Pdf.ps1 to download the local PDF reader.");
                 throw new InvalidDataException("PDF text could not be extracted. Check if the file opens and uses selectable text.");
-            }
             return result.Output;
         }
 

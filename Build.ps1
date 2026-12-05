@@ -46,6 +46,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $packages 'node_modules\katex\LICENSE') -Destination (Join-Path $rendererKatex 'LICENSE') -Force
     Copy-Item -LiteralPath (Join-Path $packages 'node_modules\markdown-it\LICENSE') -Destination (Join-Path $renderer 'markdown-it.LICENSE') -Force
     Copy-Item -LiteralPath (Join-Path $webview 'Microsoft.Web.WebView2.Core.dll'),(Join-Path $webview 'Microsoft.Web.WebView2.Wpf.dll'),(Join-Path $packages 'webview2\runtimes\win-x64\native\WebView2Loader.dll') -Destination $output -Force
+    Copy-Item -LiteralPath (Join-Path $root 'VERSION') -Destination (Join-Path $output 'version.txt') -Force
     Write-Host "Built $exe"
     if ($Verify) {
         $testDir = Join-Path $scratch 'verification'

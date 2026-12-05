@@ -42,6 +42,16 @@ namespace Margin
             using (Stream theme = Assembly.GetExecutingAssembly().GetManifestResourceStream("Margin.Theme.xaml"))
                 app.Resources.MergedDictionaries.Add((ResourceDictionary)XamlReader.Load(theme));
             Appearance.Apply("dark");
+            Require(ApiProvider.IsApi("Groq API"), "Groq must use the API answer flow.");
+            try
+            {
+                ApiProvider.Models("OpenAI API", "gsk_test_only", System.Threading.CancellationToken.None).GetAwaiter().GetResult();
+                throw new Exception("A Groq key was accepted by the OpenAI flow.");
+            }
+            catch (InvalidOperationException error)
+            {
+                Require(error.Message.Contains("Select Groq API"), "The wrong provider must be reported before sending the request.");
+            }
             var library = new Library(Path.Combine(folder, "fixture", Guid.NewGuid().ToString("N")));
             var sessionFixture = Path.Combine(folder, "session-fixture", Guid.NewGuid().ToString("N"));
             var history = new Library(sessionFixture);
@@ -195,6 +205,27 @@ namespace Margin
                 var query = renderer.CoreWebView2.ExecuteScriptAsync("[document.documentElement.dataset.theme,document.querySelectorAll('table').length,document.querySelectorAll('.katex-display').length]");
                 for (int attempt = 0; attempt < 20 && !query.IsCompleted; attempt++) Pump();
                 Require(query.IsCompleted && query.Result == "[\"light\",1,1]", "Light mode, tables, or matrix rendering is missing.");
+                Bounds answerBounds;
+                Require(GetWindowRect(new WindowInteropHelper(sticky).Handle, out answerBounds), "Cannot read the answer window bounds.");
+                library.Preferences.ExcludeFromCapture = false;
+                desktop.RefreshCapturePreference();
+                Pump();
+                Require(!sticky.IsVisible, "The answer overlay stayed on the desktop after changing capture mode.");
+                using (Bitmap desktopAfterToggle = Capture(answerBounds))
+                {
+                    Color pixel = desktopAfterToggle.GetPixel(desktopAfterToggle.Width / 2, desktopAfterToggle.Height / 2);
+                    Require(pixel.B > pixel.R + 55, "An answer-sized rectangle remained after changing capture mode.");
+                }
+                sticky.Open();
+                Pump();
+                uint affinity;
+                Require(GetWindowDisplayAffinity(new WindowInteropHelper(sticky).Handle, out affinity) && affinity == 0,
+                    "The reopened answer ignored the new capture setting.");
+                library.Preferences.ExcludeFromCapture = true;
+                desktop.RefreshCapturePreference();
+                sticky.Open();
+                Pump();
+                VerifyProtection(sticky);
             }
             backdrop.Close();
             app.Shutdown();

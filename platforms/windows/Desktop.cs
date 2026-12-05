@@ -111,7 +111,7 @@ namespace Margin
         public bool Busy { get { return request != null; } }
         public bool HotkeysActive { get { return keys.Active; } }
         public bool SpeechEngineReady { get { string engine = library.Preferences.Engine(); return engine == "Sherpa-ONNX" ? SherpaRecognizer.Installed : engine == "Parakeet" ? Parakeet.Installed : new Whisper().Ready; } }
-        public bool CaptureProtected { get { return protectedWindows.Count > 0 && protectedWindows.Values.All(value => value); } }
+        public bool CaptureProtected { get { return protectedWindows.Any(window => window.Key.IsVisible) && protectedWindows.Where(window => window.Key.IsVisible).All(window => window.Value); } }
 
         public Desktop(Library library)
         {
@@ -179,16 +179,23 @@ namespace Margin
 
         private void WatchWindow(Window window)
         {
-            window.SourceInitialized += (sender, args) =>
+            EventHandler apply = (sender, args) =>
             {
                 protectedWindows[window] = Native.ApplyCapturePreference(window, library.Preferences.ExcludeFromCapture);
                 workspace.RefreshStatus();
+            };
+            window.SourceInitialized += apply;
+            window.IsVisibleChanged += (sender, args) =>
+            {
+                if (window.IsVisible) apply(sender, EventArgs.Empty);
             };
         }
 
         public void RefreshCapturePreference()
         {
-            foreach (Window window in protectedWindows.Keys.ToArray())
+            // Release the answer's drawing surface before changing the desktop capture mode.
+            sticky.Hide();
+            foreach (Window window in protectedWindows.Keys.Where(window => window.IsVisible).ToArray())
                 protectedWindows[window] = Native.ApplyCapturePreference(window, library.Preferences.ExcludeFromCapture);
             foreach (Window overlay in new Window[] { indicator, liveTranscript, speechTranscript })
             {
@@ -378,8 +385,16 @@ namespace Margin
                     library.RememberQuestion(session, question);
                     job.Stage = "Answering with " + settings.Provider + "…";
                     string context = notes.Length == 0 ? "" : await Task.Run(() => Library.Context(notes, question, history), job.Token);
-                    string prompt = Providers.Prompt(question, source, context, settings.Search, history, earlierAnswers);
-                    string body = await Task.Run(() => Providers.Answer(settings, prompt, screenshot, library.Work, text => Volatile.Write(ref job.Partial, text), job.Token), job.Token);
+                    string prompt = Providers.Prompt(question, source, context, settings.Search && (!ApiProvider.IsApi(settings.Provider) || ApiProvider.SupportsWebSearch(settings.Provider)), history, earlierAnswers);
+                    string body = await Task.Run(() => Providers.Answer(settings, prompt, screenshot, library.Work, text =>
+                    {
+                        if (Interlocked.Exchange(ref job.Partial, text) == null && !string.IsNullOrEmpty(text))
+                            dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(() =>
+                            {
+                                if (request == job && sticky.IsVisible)
+                                    sticky.Display(job.Stage, Volatile.Read(ref job.Partial), true);
+                            }));
+                    }, job.Token), job.Token);
                     if (Exiting) return;
                     string label = source == "Screenshot" ? "Question from screenshot" : question;
                     var answer = new Answer { Id = Guid.NewGuid().ToString("N"), Created = DateTime.UtcNow, Source = source, Question = label,
@@ -432,7 +447,7 @@ namespace Margin
 
         private void CancelAnswer() { if (request != null) request.Cancel(); }
 
-        private async void Quit()
+        internal async void Quit()
         {
             if (Exiting) return;
             Exiting = true;

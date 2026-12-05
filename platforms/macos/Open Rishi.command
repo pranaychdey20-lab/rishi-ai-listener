@@ -6,7 +6,7 @@ if [[ ! -d "$bundle" ]]; then printf 'Keep this launcher next to Rishi.app.\n'; 
 if ! /usr/bin/codesign --verify --deep "$bundle" >/dev/null 2>&1; then
   while IFS= read -r -d '' file; do
     /usr/bin/codesign --force --sign - "$file"
-  done < <(/usr/bin/find "$bundle/Contents/Resources/app" -type f \( -name '*.node' -o -name '*.dylib' -o -name 'whisper-cli' \) -print0)
+  done < <(/usr/bin/find "$bundle/Contents/Resources/app" -type f \( -name '*.node' -o -name '*.dylib' -o -name 'whisper-cli' -o -name 'pdf-text' \) -print0)
   /usr/bin/codesign --force --deep --sign - "$bundle"
   /usr/bin/codesign --verify --deep "$bundle"
 fi

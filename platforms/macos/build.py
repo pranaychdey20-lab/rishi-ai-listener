@@ -7,6 +7,7 @@ import plistlib
 import shutil
 import stat
 import struct
+import subprocess
 import sys
 import tarfile
 from urllib.request import urlopen
@@ -144,11 +145,17 @@ def build(arch):
                     f"https://github.com/derektu/whisper-cpp-macos-bin/releases/download/v1.8.2/whisper-cpp-v1.8.2-macos-{variant}.zip")
     output = OUTPUT / ("Rishi-Apple-Silicon.zip" if arch == "arm64" else "Rishi-Intel.zip")
     partial = output.with_suffix(".partial")
+    pdf = OUTPUT / (".pdf-text-" + arch)
+    cpu = "x86_64" if arch == "x64" else arch
+    subprocess.run(["xcrun", "swiftc", "-O", "-target", cpu + "-apple-macos12.0",
+                    str(SOURCE / "pdf-text.swift"), "-o", str(pdf)], check=True)
     try:
         with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED, compresslevel=3) as archive:
             copy_runtime(archive, runtime)
             copy_shared(archive)
             copy_sherpa(archive, arch)
+            add_bytes(archive, APP + "bin/pdf-text", pdf.read_bytes(), 0o755)
+            add_bytes(archive, APP + "version.txt", (ROOT / "VERSION").read_bytes())
             with zipfile.ZipFile(whisper) as voice:
                 add_bytes(archive, APP + "voice/bin/whisper-cli", voice.read("whisper-cli"), 0o755)
             for item in SOURCE.iterdir():
@@ -167,6 +174,7 @@ def build(arch):
         print(f"Built {output}")
     finally:
         partial.unlink(missing_ok=True)
+        pdf.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

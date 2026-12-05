@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -603,6 +604,38 @@ namespace Margin
         {
             var stack = PageStack();
             stack.Children.Add(Heading("Settings", "Choose the model and how Rishi captures audio and screen content."));
+            var updates = new StackPanel();
+            var updateStatus = View.Text("Installed version " + ReleaseUpdates.InstalledVersion, 12, "Secondary");
+            Button checkForUpdates = null;
+            checkForUpdates = View.Button("Check for updates", async () =>
+            {
+                checkForUpdates.IsEnabled = false;
+                updateStatus.Text = "Checking GitHub…";
+                try
+                {
+                    var release = await ReleaseUpdates.Check();
+                    if (release == null) { updateStatus.Text = "Rishi is up to date."; return; }
+                    updateStatus.Text = release.tag_name + " is available.";
+                    if (MessageBox.Show(this, "Download and install " + release.tag_name + "? Rishi will reopen when setup finishes.",
+                        "Update Rishi", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
+                    if (desktop.Busy || desktop.Listening) { updateStatus.Text = "Finish the current question before updating."; return; }
+                    updateStatus.Text = "Downloading the installer…";
+                    string script = await ReleaseUpdates.Download(release);
+                    if (desktop.Busy || desktop.Listening) { updateStatus.Text = "Finish the current question before updating."; return; }
+                    ReleaseUpdates.Launch(script, release.tag_name);
+                    desktop.Quit();
+                }
+                catch (Exception error) { updateStatus.Text = "Could not update Rishi. " + error.Message; }
+                finally { checkForUpdates.IsEnabled = true; }
+            });
+            checkForUpdates.HorizontalAlignment = HorizontalAlignment.Left;
+            updates.Children.Add(checkForUpdates);
+            View.Pad(updateStatus, 7);
+            updates.Children.Add(updateStatus);
+            var updateCard = View.Card(updates);
+            View.Pad(updateCard, 12);
+            stack.Children.Add(updateCard);
+
             var appearance = new DockPanel();
             var themeLabel = View.Text("Appearance", 15, "Ink", true);
             themeLabel.VerticalAlignment = VerticalAlignment.Center;
@@ -658,7 +691,7 @@ namespace Margin
             stack.Children.Add(promptCard);
             var model = new StackPanel();
             model.Children.Add(View.Text("Answer provider", 15, "Ink", true));
-            var picker = new ComboBox { ItemsSource = new[] { "Codex", "Claude", "OpenAI API", "Claude API" }, SelectedItem = library.Preferences.Provider };
+            var picker = new ComboBox { ItemsSource = new[] { "Codex", "Claude", "OpenAI API", "Claude API", "Groq API", "OpenAI-compatible API", "Anthropic-compatible API" }, SelectedItem = library.Preferences.Provider };
             AutomationProperties.SetName(picker, "Answer provider");
             View.Pad(picker, 7);
             model.Children.Add(picker);
@@ -680,7 +713,7 @@ namespace Margin
             };
             modelPicker.KeyUp += (sender, args) => { if (args.Key == Key.Enter && modelPicker.IsEditable) SaveModel(modelPicker.Text); };
             var accountStatus = View.Text("", 12, "Secondary");
-            var account = new StackPanel { Orientation = Orientation.Horizontal };
+            var account = new WrapPanel();
             var signIn = View.Button("", () =>
             {
                 try
@@ -696,53 +729,152 @@ namespace Margin
             });
             account.Children.Add(signIn);
             var key = new PasswordBox { Width = 240, MaxLength = 512, Padding = new Thickness(8), Margin = new Thickness(0, 0, 8, 0) };
+            View.Paint(key, Control.BackgroundProperty, "Field");
+            View.Paint(key, Control.ForegroundProperty, "Ink");
+            View.Paint(key, Control.BorderBrushProperty, "Edge");
             AutomationProperties.SetName(key, "API key");
             account.Children.Add(key);
-            Button refresh = null;
-            refresh = View.Button("Fetch models", async () =>
+            var endpointPanel = new StackPanel();
+            var endpointLabel = View.Text("API base URL", 13, "Ink", true);
+            View.Pad(endpointLabel, 11);
+            endpointPanel.Children.Add(endpointLabel);
+            var endpointBox = new TextBox { MaxLength = 2048, Padding = new Thickness(8) };
+            AutomationProperties.SetName(endpointBox, "API base URL");
+            View.Pad(endpointBox, 6);
+            endpointPanel.Children.Add(endpointBox);
+            var endpointHint = View.Text("Include the version path from your provider, such as /v1.", 12, "Secondary");
+            View.Pad(endpointHint, 5);
+            endpointPanel.Children.Add(endpointHint);
+            var bearer = Option("Use Bearer authentication", false, ignored => { });
+            View.Pad(bearer, 7);
+            endpointPanel.Children.Add(bearer);
+            var responsesApi = Option("Use Responses API", false, ignored => { });
+            View.Pad(responsesApi, 7);
+            endpointPanel.Children.Add(responsesApi);
+            model.Children.Add(endpointPanel);
+
+            var reasoningPanel = new StackPanel();
+            var reasoningLabel = View.Text("Reasoning effort", 13, "Ink", true);
+            View.Pad(reasoningLabel, 11);
+            reasoningPanel.Children.Add(reasoningLabel);
+            var effort = new ComboBox
             {
-                string provider = library.Preferences.Provider;
+                ItemsSource = new[] { new KeyValuePair<string, string>("default", "Default"),
+                    new KeyValuePair<string, string>("low", "Low"), new KeyValuePair<string, string>("medium", "Medium"),
+                    new KeyValuePair<string, string>("high", "High") },
+                DisplayMemberPath = "Value", SelectedValuePath = "Key"
+            };
+            AutomationProperties.SetName(effort, "Reasoning effort");
+            View.Pad(effort, 6);
+            reasoningPanel.Children.Add(effort);
+            var reasoningHint = View.Text("Use Low on reasoning models for shorter waits. Higher effort can take longer.", 12, "Secondary");
+            View.Pad(reasoningHint, 5);
+            reasoningPanel.Children.Add(reasoningHint);
+            model.Children.Add(reasoningPanel);
+            bool loadingEffort = false;
+            effort.SelectionChanged += (sender, args) =>
+            {
+                if (loadingEffort || args.AddedItems.Count == 0) return;
+                library.Preferences.ReasoningEffort[library.Preferences.Provider] = ((KeyValuePair<string, string>)args.AddedItems[0]).Key;
+                StoreSettings();
+            };
+
+            Button refresh = null, saveEndpoint = null;
+            Func<bool, Task> configure = async discover =>
+            {
+                var prefs = library.Preferences;
+                string provider = prefs.Provider;
                 if (!ApiProvider.IsApi(provider)) return;
+                var custom = prefs.Connection(provider);
                 string value = key.Password.Trim();
-                key.Clear();
-                refresh.IsEnabled = false;
-                accountStatus.Text = "Fetching models…";
+                bool useBearer = custom != null && bearer.IsChecked == true;
+                bool useResponses = provider == "OpenAI-compatible API" && (responsesApi.IsChecked == true ||
+                    endpointBox.Text.Trim().TrimEnd('/').EndsWith("/responses", StringComparison.OrdinalIgnoreCase));
+                refresh.IsEnabled = saveEndpoint.IsEnabled = false;
+                if (discover) accountStatus.Text = "Fetching models…";
                 try
                 {
-                    using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25)))
+                    var endpoint = ApiProvider.Endpoint(provider, custom == null ? null : endpointBox.Text);
+                    string[] models = null;
+                    if (discover)
                     {
-                        var models = await ApiProvider.Models(provider, value.Length == 0 ? ApiProvider.ReadKey(provider) : value, timeout.Token);
-                        if (models.Length == 0) throw new InvalidOperationException("No compatible models were returned for this account.");
-                        if (value.Length > 0) ApiProvider.SaveKey(provider, value);
-                        var prefs = library.Preferences;
-                        if (provider == "Claude API")
+                        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25)))
+                            models = await ApiProvider.Discover(provider, endpoint, useBearer,
+                                value.Length == 0 ? ApiProvider.ReadKey(provider, endpoint) : value, timeout.Token);
+                        if (models.Length == 0) throw new InvalidOperationException("No models were returned. Save the endpoint and enter a model ID if you have one.");
+                    }
+                    if (value.Length > 0) ApiProvider.SaveKey(provider, value, endpoint);
+                    if (custom != null)
+                    {
+                        if (custom.Endpoint != endpoint.AbsoluteUri && models == null) custom.Models = null;
+                        custom.Endpoint = endpoint.AbsoluteUri;
+                        custom.Bearer = useBearer;
+                        custom.Responses = useResponses;
+                        if (models != null)
                         {
-                            prefs.ClaudeApiModels = models;
-                            if (!models.Contains(prefs.ClaudeApiModel)) prefs.ClaudeApiModel = models[0];
+                            custom.Models = models;
+                            if (!models.Contains(custom.Model)) custom.Model = models[0];
                         }
-                        else
+                    }
+                    else if (provider == "Groq API")
+                    {
+                        prefs.GroqApiModels = models;
+                        if (!models.Contains(prefs.GroqApiModel)) prefs.GroqApiModel = models[0];
+                    }
+                    else if (provider == "Claude API")
+                    {
+                        prefs.ClaudeApiModels = models;
+                        if (!models.Contains(prefs.ClaudeApiModel)) prefs.ClaudeApiModel = models[0];
+                    }
+                    else
+                    {
+                        prefs.OpenAiApiModels = models;
+                        if (!models.Contains(prefs.OpenAiApiModel)) prefs.OpenAiApiModel = models[0];
+                    }
+                    StoreSettings();
+                    if (provider == prefs.Provider)
+                    {
+                        key.Clear();
+                        if (custom != null)
                         {
-                            prefs.OpenAiApiModels = models;
-                            if (!models.Contains(prefs.OpenAiApiModel)) prefs.OpenAiApiModel = models[0];
+                            endpointBox.Text = custom.Endpoint;
+                            responsesApi.IsChecked = useResponses;
                         }
-                        StoreSettings();
-                        if (provider == prefs.Provider && modelPicker != null) FillModels();
-                        accountStatus.Text = models.Length + " models available. The API key is encrypted for this Windows profile.";
+                        if (modelPicker != null) FillModels();
+                        accountStatus.Text = discover ? models.Length + " models available." : "Endpoint saved. Choose or enter a model ID.";
                     }
                 }
-                catch (OperationCanceledException) { accountStatus.Text = "The model request timed out. Try again."; }
-                catch (Exception error) { accountStatus.Text = error.Message; }
-                finally { refresh.IsEnabled = true; }
-            });
+                catch (OperationCanceledException) { if (provider == prefs.Provider) accountStatus.Text = "The model request timed out. Try again."; }
+                catch (System.Net.Http.HttpRequestException) { if (provider == prefs.Provider) accountStatus.Text = "Could not reach the API endpoint. Check the URL and network."; }
+                catch (Exception error) { if (provider == prefs.Provider) accountStatus.Text = error.Message; }
+                finally { refresh.IsEnabled = saveEndpoint.IsEnabled = true; }
+            };
+            refresh = View.Button("Fetch models", async () => await configure(true));
+            saveEndpoint = View.Button("Save endpoint", async () => await configure(false), "Quiet");
+            saveEndpoint.Margin = new Thickness(7, 0, 0, 0);
             account.Children.Add(refresh);
+            account.Children.Add(saveEndpoint);
             Action showAccount = () =>
             {
-                bool api = ApiProvider.IsApi(library.Preferences.Provider);
+                var prefs = library.Preferences;
+                string provider = prefs.Provider;
+                var custom = prefs.Connection(provider);
+                bool api = ApiProvider.IsApi(provider);
                 key.Visibility = refresh.Visibility = api ? Visibility.Visible : Visibility.Collapsed;
+                endpointPanel.Visibility = saveEndpoint.Visibility = custom != null ? Visibility.Visible : Visibility.Collapsed;
+                bearer.Visibility = provider == "Anthropic-compatible API" ? Visibility.Visible : Visibility.Collapsed;
+                bearer.IsChecked = custom != null && custom.Bearer;
+                responsesApi.Visibility = provider == "OpenAI-compatible API" ? Visibility.Visible : Visibility.Collapsed;
+                responsesApi.IsChecked = custom != null && custom.Responses;
+                endpointBox.Text = custom == null ? "" : custom.Endpoint ?? "";
                 signIn.Visibility = api ? Visibility.Collapsed : Visibility.Visible;
-                signIn.Content = library.Preferences.Provider == "Claude" ? "Sign in to Claude" : "Sign in to ChatGPT";
+                signIn.Content = provider == "Claude" ? "Sign in to Claude" : "Sign in to ChatGPT";
+                loadingEffort = true;
+                effort.SelectedValue = prefs.Effort();
+                loadingEffort = false;
                 key.Clear();
-                accountStatus.Text = api ? "Enter an API key and fetch models, or leave it blank to refresh with the saved key." : "";
+                accountStatus.Text = custom != null ? "Keys are optional for local servers. If model discovery is unavailable, save the endpoint and type the model ID."
+                    : api ? "Enter your API key and fetch models, or leave it blank to use your saved key." : "";
             };
             picker.SelectionChanged += (sender, args) =>
             {
@@ -875,8 +1007,8 @@ namespace Margin
         {
             updatingModels = true;
             var prefs = library.Preferences;
-            modelPicker.IsEditable = !ApiProvider.IsApi(prefs.Provider);
-            modelPicker.ItemsSource = !modelPicker.IsEditable ? prefs.ApiModels : prefs.Provider == "Claude" ? new[] { "haiku", "sonnet", "opus" } : codexModels;
+            modelPicker.IsEditable = !ApiProvider.IsApi(prefs.Provider) || ApiProvider.IsCustom(prefs.Provider);
+            modelPicker.ItemsSource = ApiProvider.IsApi(prefs.Provider) ? prefs.ApiModels : prefs.Provider == "Claude" ? new[] { "haiku", "sonnet", "opus" } : codexModels;
             modelPicker.SelectedItem = prefs.Model;
             if (modelPicker.IsEditable) modelPicker.Text = prefs.Model ?? "";
             updatingModels = false;
@@ -886,8 +1018,11 @@ namespace Margin
         {
             string value = (text ?? "").Trim();
             if (value == library.Preferences.Model) return;
-            if (library.Preferences.Provider == "OpenAI API") library.Preferences.OpenAiApiModel = value;
+            var custom = library.Preferences.Connection(library.Preferences.Provider);
+            if (custom != null) custom.Model = value;
+            else if (library.Preferences.Provider == "OpenAI API") library.Preferences.OpenAiApiModel = value;
             else if (library.Preferences.Provider == "Claude API") library.Preferences.ClaudeApiModel = value;
+            else if (library.Preferences.Provider == "Groq API") library.Preferences.GroqApiModel = value;
             else if (library.Preferences.Provider == "Claude") library.Preferences.ClaudeModel = value;
             else library.Preferences.CodexModel = value;
             StoreSettings();

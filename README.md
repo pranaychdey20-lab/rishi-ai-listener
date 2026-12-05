@@ -53,7 +53,9 @@ Download the one-file installer for your system from the [latest release](https:
 | Windows 10/11 x64 | [Rishi-Setup-Windows.cmd](https://github.com/pranaychdey20-lab/rishi-ai-listener/releases/latest/download/Rishi-Setup-Windows.cmd) |
 | macOS (Apple silicon and Intel) | [Rishi-Setup-Mac.command](https://github.com/pranaychdey20-lab/rishi-ai-listener/releases/latest/download/Rishi-Setup-Mac.command) |
 
-The installer always fetches the **latest build**, then sets up everything Rishi needs: the Codex and Claude Code CLIs, the Whisper model and the Sherpa live model, each checksum-verified. Re-run it any time to update.
+The installer fetches the **latest build** and sets up PDF import, Codex, Claude Code, Whisper, and Nemotron during installation. Windows users can add the optional Parakeet model in Settings. Each download stays with the app and is verified before use.
+
+**Already using Rishi?** Open **Settings → Check for updates**. Rishi updates the current folder and reopens when setup finishes. It keeps your notes, answers, settings, saved keys, and downloaded models. If your version predates the update button, quit Rishi and run the latest installer once. For a portable copy without an installer shortcut, pass its existing folder as the first argument to the Windows or macOS installer.
 
 - **Windows:** double-click the `.cmd`. Rishi installs to `%LOCALAPPDATA%\Rishi` with Start menu and Desktop shortcuts.
 - **macOS:** in Terminal run `chmod +x ~/Downloads/Rishi-Setup-Mac.command && ~/Downloads/Rishi-Setup-Mac.command`. Rishi installs to `~/Applications/Rishi`.

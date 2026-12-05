@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const { access, readFile, writeFile, mkdtemp, rm, rename, stat } = require('node:fs/promises');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { answer, executable } = require('./providers.cjs');
 const apiProvider = require('./api.cjs');
 const { newSession, rememberQuestion, sessionContext } = require('./question-sessions.cjs');
@@ -46,6 +46,58 @@ let savingSessions = Promise.resolve();
 let workspace, listener, transcript, sticky, tray, recording, task, quitting = false, rendererReady = false;
 let dismissed = false, savingPreferences = Promise.resolve();
 let lastError = '';
+const releaseRepo = 'pranaychdey20-lab/rishi-ai-listener';
+const updateInstaller = 'Rishi-Setup-Mac.command';
+const installedVersion = fs.readFileSync(path.join(__dirname, 'version.txt'), 'utf8').trim();
+let pendingUpdate;
+
+function isNewerVersion(offered, current) {
+  const version = /^v[0-9]+\.[0-9]+\.[0-9]+$/;
+  if (!version.test(offered) || !version.test(current)) return false;
+  const left = offered.slice(1).split('.').map(Number), right = current.slice(1).split('.').map(Number);
+  const first = left.findIndex((part, index) => part !== right[index]);
+  return first >= 0 && left[first] > right[first];
+}
+
+async function checkUpdate() {
+  const response = await net.fetch('https://api.github.com/repos/' + releaseRepo + '/releases/latest', { signal: AbortSignal.timeout(25000) });
+  if (!response.ok) throw new Error('Could not check GitHub for updates.');
+  const release = await response.json();
+  pendingUpdate = undefined;
+  if (release.draft || release.prerelease || !isNewerVersion(release.tag_name, installedVersion)) return '';
+  const url = 'https://github.com/' + releaseRepo + '/releases/download/' + release.tag_name + '/' + updateInstaller;
+  const asset = release.assets.find(item => item.name === updateInstaller && item.browser_download_url === url &&
+    /^sha256:[0-9a-f]{64}$/.test(item.digest));
+  if (!asset) throw new Error('GitHub has no verified macOS installer for this release.');
+  pendingUpdate = { tag: release.tag_name, url, digest: asset.digest.slice(7) };
+  return pendingUpdate.tag;
+}
+
+async function applyUpdate(tag) {
+  const update = pendingUpdate;
+  if (!update || tag !== update.tag) throw new Error('Check for updates again.');
+  if (recording || task) throw new Error('Finish the current question before updating.');
+  const response = await net.fetch(update.url, { signal: AbortSignal.timeout(25000) });
+  if (!response.ok) throw new Error('Could not download the macOS installer.');
+  const data = Buffer.from(await response.arrayBuffer());
+  if (createHash('sha256').update(data).digest('hex') !== update.digest) throw new Error('The installer did not pass verification.');
+  if (recording || task) throw new Error('Finish the current question before updating.');
+  const dir = path.join(outputDir, '.work');
+  fs.mkdirSync(dir, { recursive: true });
+  const script = path.join(dir, 'update-' + tag + '.command');
+  await writeFile(script, data, { mode: 0o700 });
+  const log = fs.openSync(path.join(dir, 'update.log'), 'a');
+  try {
+    await new Promise((resolve, reject) => {
+      const child = spawn('/bin/bash', [script, outputDir, tag, String(process.pid)], {
+        cwd: outputDir, detached: true, stdio: ['ignore', log, log]
+      });
+      child.once('error', reject);
+      child.once('spawn', () => { child.unref(); resolve(); });
+    });
+  } finally { fs.closeSync(log); }
+  app.quit();
+}
 
 async function save(file, value) {
   const target = path.join(dataDir, file);
@@ -89,7 +141,7 @@ function status() {
   tray?.setToolTip('Rishi · ' + (lastError || text));
 }
 function state() {
-  return { settings, palette, answers, ...sessionsState(), notes: notes.map(({ id, name }) => ({ id, name })),
+  return { settings, palette, answers, installedVersion, ...sessionsState(), notes: notes.map(({ id, name }) => ({ id, name })),
     listening: Boolean(recording), busy: Boolean(task) };
 }
 function makeWindow(mode, options) {
@@ -203,7 +255,7 @@ async function finishSpeech(capture, folder, signal) {
     }).finally(() => worker.terminate());
   }
   const model = path.join(tools, 'whisper', 'ggml-large-v3-turbo-q5_0.bin');
-  try { await access(model); } catch { throw new Error('Run Set Up Voice.command to add the Whisper Turbo model.'); }
+  try { await access(model); } catch { throw new Error('Open the Rishi installer to repair this copy and add Whisper.'); }
   const input = path.join(folder, 'speech.wav'), output = path.join(folder, 'speech');
   await writeFile(input, wave(capture.chunks));
   const bin = await executable('whisper-cli', [path.join(process.resourcesPath, 'app', 'voice', 'bin'), path.join(tools, 'bin')]);
@@ -343,6 +395,8 @@ app.whenReady().then(async () => {
     } catch { callback({}); }
   }, { useSystemPicker: true });
   handle('state', state, localOnly);
+  handle('check-update', checkUpdate);
+  handle('apply-update', applyUpdate);
   const storePreferences = async value => {
     const next = { ...settings };
     for (const [key, options] of Object.entries({ theme: ['dark', 'light'], provider: ['Codex', 'Claude', 'OpenAI API', 'Claude API'],
@@ -404,7 +458,7 @@ app.whenReady().then(async () => {
         const signal = AbortSignal.timeout(25000);
         let text;
         if (ext === '.docx') text = await run('/usr/bin/textutil', ['-convert', 'txt', '-stdout', filename], signal);
-        else if (ext === '.pdf') text = await run(await executable('pdftotext', [path.join(tools, 'bin'), '/opt/homebrew/bin', '/usr/local/bin']), [filename, '-'], signal);
+        else if (ext === '.pdf') text = await run(path.join(__dirname, 'bin', 'pdf-text'), [filename], signal);
         else if (ext === '.pptx') {
           const xml = await run('/usr/bin/unzip', ['-p', filename, 'ppt/slides/slide*.xml'], signal);
           text = [...xml.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map(match => match[1]
@@ -442,7 +496,7 @@ app.whenReady().then(async () => {
       status();
       if (capture.engine === 'Sherpa') {
         try {
-          await access(path.join(modelRoot, 'encoder.int8.onnx')).catch(() => { throw new Error('Run Set Up Voice.command to add the Sherpa model.'); });
+          await access(path.join(modelRoot, 'encoder.int8.onnx')).catch(() => { throw new Error('Open the Rishi installer to repair this copy and add Nemotron.'); });
           capture.sherpa = startSherpa();
           capture.sherpa.worker.on('message', message => {
             if (message.type === 'partial') {

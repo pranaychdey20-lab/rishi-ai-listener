@@ -23,7 +23,12 @@ namespace Margin
         public AnswerView()
         {
             Children.Add(plain);
-            Loaded += Initialize;
+            Loaded += (sender, args) => Initialize();
+            IsVisibleChanged += (sender, args) =>
+            {
+                if (IsVisible && IsLoaded) Initialize();
+                else if (web != null) Release();
+            };
             Loaded += (sender, args) => Appearance.Changed += RefreshTheme;
             Unloaded += (sender, args) => { Appearance.Changed -= RefreshTheme; Release(); };
         }
@@ -37,9 +42,9 @@ namespace Margin
             else plain.Render(markdown);
         }
 
-        private async void Initialize(object sender, RoutedEventArgs args)
+        private async void Initialize()
         {
-            if (web != null) return;
+            if (!IsVisible || web != null) return;
             string assets = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "answer-view");
             if (!File.Exists(Path.Combine(assets, "index.html"))) return;
             WebView2CompositionControl candidate = null;

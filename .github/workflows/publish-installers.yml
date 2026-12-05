@@ -50,6 +50,7 @@ jobs:
       - name: Inspect the installer archives
         run: |
           python - <<'PY'
+          from os import environ
           from pathlib import Path
           from plistlib import loads
           from struct import unpack
@@ -62,6 +63,9 @@ jobs:
               assert archive.testzip() is None
               assert archive.read("Windows/Rishi.exe") == (root / "Rishi.exe").read_bytes()
               assert archive.read("Windows/Rishi.exe").startswith(b"MZ")
+              assert archive.read("Windows/version.txt").decode().strip() == environ["VERSION"]
+              assert archive.read("Windows/pdf/python.exe").startswith(b"MZ")
+              assert {"Install Rishi.cmd", "Install-Rishi.ps1", "Setup-Pdf.ps1", "Setup-Voice.ps1"} <= set(archive.namelist())
               assert all(not name.startswith(("data/", ".work/", "tools/")) for name in archive.namelist())
           for label, cpu in [("Apple-Silicon", 0x100000c), ("Intel", 0x1000007)]:
               with ZipFile(root / f"Rishi-{label}.zip") as archive:
@@ -69,7 +73,12 @@ jobs:
                   with archive.open("Rishi.app/Contents/MacOS/Electron") as exe:
                       assert unpack("<II", exe.read(8)) == (0xfeedfacf, cpu)
                   assert loads(archive.read("Rishi.app/Contents/Info.plist"))["CFBundleDisplayName"] == "Rishi"
-                  assert archive.getinfo("Install Rishi.command").external_attr >> 16 & 0o100
+                  app = "Rishi.app/Contents/Resources/app/"
+                  assert archive.read(app + "version.txt").decode().strip() == environ["VERSION"]
+                  with archive.open(app + "bin/pdf-text") as pdf:
+                      assert unpack("<II", pdf.read(8)) == (0xfeedfacf, cpu)
+                  for script in ("Install Rishi.command", "Open Rishi.command", "Set Up Voice.command"):
+                      assert archive.getinfo(script).external_attr >> 16 & 0o100
                   assert not any("/credentials/" in name.lower() or name.startswith("Rishi data/") for name in archive.namelist())
           PY
       - name: Publish after GitHub confirms the uploaded checksums

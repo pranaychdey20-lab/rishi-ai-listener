@@ -192,7 +192,7 @@ namespace Margin
         public static Task<string> Answer(Settings settings, string prompt, string screenshot, string work, Action<string> update, CancellationToken cancellation)
         {
             if (ApiProvider.IsApi(settings.Provider))
-                return ApiProvider.Answer(settings, AnswerInstructions(settings), prompt, screenshot, cancellation);
+                return ApiProvider.Answer(settings, AnswerInstructions(settings), prompt, screenshot, update, cancellation);
             bool claude = settings.Provider == "Claude";
             string cli = Cli.Find(claude ? "claude" : "codex");
             if (cli == null) throw new InvalidOperationException(claude ? "Install Claude Code and run claude auth login." : "Install Codex CLI and run codex login.");
@@ -207,6 +207,7 @@ namespace Margin
                 "--disable-slash-commands", "--permission-mode", "dontAsk", "--tools", settings.Search ? "WebSearch,WebFetch" : "",
                 "--system-prompt", AnswerInstructions(settings) };
             if (!string.IsNullOrWhiteSpace(settings.Model)) { args.Add("--model"); args.Add(settings.Model.Trim()); }
+            if (settings.Effort() != "default") args.AddRange(new[] { "--effort", settings.Effort() });
             if (settings.Search) args.AddRange(new[] { "--allowedTools", "WebSearch,WebFetch" });
             var content = new List<object> { new { type = "text", text = prompt } };
             if (screenshot != null)
@@ -278,7 +279,7 @@ namespace Margin
                     string thread = Text(Get(start, "thread"), "id");
                     var input = new List<object> { new { type = "text", text = prompt, text_elements = new object[0] } };
                     if (screenshot != null) input.Add(new { type = "localImage", path = screenshot });
-                    await Send(writer, new { id = 3, method = "turn/start", @params = new { threadId = thread, input = input, effort = "low" } });
+                    await Send(writer, new { id = 3, method = "turn/start", @params = new { threadId = thread, input = input, effort = settings.Effort() == "default" ? "low" : settings.Effort() } });
                     string final = "", lastMessage = "", activeItem = "";
                     var buffer = new StringBuilder();
                     while (true)

@@ -270,6 +270,21 @@ api.state().then(initial => {
     return;
   }
   status(initial);
+  $('#update-status').textContent = 'Installed version ' + initial.installedVersion;
+  $('#check-update').onclick = async () => {
+    const button = $('#check-update'), status = $('#update-status');
+    button.disabled = true;
+    status.textContent = 'Checking GitHub…';
+    try {
+      const tag = await api.checkUpdate();
+      status.textContent = tag ? tag + ' is available.' : 'Rishi is up to date.';
+      if (tag && window.confirm('Install Rishi ' + tag + '? Rishi will reopen when setup finishes.')) {
+        status.textContent = 'Downloading the installer…';
+        await api.applyUpdate(tag);
+      }
+    } catch (error) { status.textContent = error.message; }
+    finally { button.disabled = false; }
+  };
   showNotes(initial.notes);
   state.answers = initial.answers;
   showSessions(initial);

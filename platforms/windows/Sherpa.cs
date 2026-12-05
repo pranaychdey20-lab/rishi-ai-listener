@@ -33,7 +33,7 @@ namespace Margin
 
         public SherpaRecognizer(string decodingMethod = null, int threads = 0)
         {
-            if (!Installed) throw new InvalidOperationException("Run Setup-Voice.ps1 -Engine Sherpa to download local streaming transcription.");
+            if (!Installed) throw new InvalidOperationException("Install Nemotron in Settings > Voice models.");
             if (Module.Value == IntPtr.Zero) throw new InvalidOperationException("The local Sherpa-ONNX runtime did not load.");
             bool nemotron = HasNemotron;
             usesEndpoints = !nemotron;

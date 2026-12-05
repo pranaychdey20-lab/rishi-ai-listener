@@ -1,6 +1,8 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('margin', {
+  checkUpdate: () => ipcRenderer.invoke('check-update'),
+  applyUpdate: tag => ipcRenderer.invoke('apply-update', tag),
   state: () => ipcRenderer.invoke('state'),
   save: settings => ipcRenderer.invoke('preferences', settings),
   apiModels: (provider, key) => ipcRenderer.invoke('api-models', provider, key),

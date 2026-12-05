@@ -95,7 +95,7 @@ namespace Margin
             install = View.Button("Install", () =>
             {
                 string script = Path.Combine(Root, "Setup-Voice.ps1");
-                if (!File.Exists(script)) { MessageBox.Show(owner, "Setup-Voice.ps1 is missing from " + Root + ". Reinstall Rishi.", "Install " + model.Name, MessageBoxButton.OK, MessageBoxImage.Error); return; }
+                if (!File.Exists(script)) { MessageBox.Show(owner, "Voice setup is missing. Open the Rishi installer to repair this copy.", "Install " + model.Name, MessageBoxButton.OK, MessageBoxImage.Error); return; }
                 if (MessageBox.Show(owner, "Install " + model.Name + "?\n\n" + model.Size + "\n\nIt is saved in " + model.Folder + ".", "Install voice model", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
                 bool nvidia = Cli.Find("nvidia-smi") != null || File.Exists(Path.Combine(Environment.SystemDirectory, "nvidia-smi.exe"));
                 string args = "-NoProfile -ExecutionPolicy Bypass -File " + Cli.Quote(script) + " -Engine " + model.Engine + (model.Engine == "Whisper" && nvidia ? " -Cuda" : "");

@@ -125,7 +125,7 @@ try {
 
         public async Task<string> Transcribe(string wave, string work, CancellationToken cancellation)
         {
-            if (!Ready) throw new InvalidOperationException("Run Setup-Voice.ps1 to enable local transcription.");
+            if (!Ready) throw new InvalidOperationException("Install the model in Settings > Voice models.");
             // Timestamp decoding without segment-to-segment prompt history prevents repeated phrases on long recordings.
             bool longRecording = new FileInfo(wave).Length > 44 + 30 * 32000;
             string dll = WorkerLibrary;
