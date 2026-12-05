@@ -37,6 +37,14 @@ namespace Margin
         public ApiConnection OpenAiCompatible { get; set; }
         public ApiConnection AnthropicCompatible { get; set; }
         public Dictionary<string, string> ReasoningEffort { get; set; }
+        public List<AnswerAccount> Accounts { get; set; }
+        public AnswerRoute PrimaryRoute { get; set; }
+        public List<AnswerRoute> FallbackRoutes { get; set; }
+        public bool MultipleReplies { get; set; }
+        public bool NotesWithBackground { get; set; }
+        public Dictionary<string, string> Shortcuts { get; set; }
+        internal AnswerAccount RoutedAccount;
+        internal string RoutedModel;
         public bool Search { get; set; }
         public bool ExcludeFromCapture { get; set; }
         public bool CommunicationsAudio { get; set; }
@@ -56,6 +64,9 @@ namespace Margin
 
         public Settings()
         {
+            Accounts = new List<AnswerAccount>();
+            FallbackRoutes = new List<AnswerRoute>();
+            Shortcuts = RishiShortcuts.Defaults();
             Provider = "Codex";
             OpenAiCompatible = new ApiConnection();
             AnthropicCompatible = new ApiConnection();
@@ -71,6 +82,7 @@ namespace Margin
 
         public ApiConnection Connection(string provider)
         {
+            if (RoutedAccount != null && provider == RoutedAccount.Provider) return RoutedAccount.Connection;
             if (provider == "OpenAI-compatible API") return OpenAiCompatible;
             if (provider == "Anthropic-compatible API") return AnthropicCompatible;
             return null;
@@ -86,6 +98,7 @@ namespace Margin
         {
             get
             {
+                if (RoutedModel != null) return RoutedModel;
                 var custom = Connection(Provider);
                 if (custom != null) return custom.Model;
                 return Provider == "Groq API" ? GroqApiModel : Provider == "Claude API" ? ClaudeApiModel :
@@ -103,12 +116,18 @@ namespace Margin
             }
         }
 
+        internal Settings ShallowSnapshot() { return (Settings)MemberwiseClone(); }
+
         public Settings Snapshot()
         {
             var copy = (Settings)MemberwiseClone();
             copy.OpenAiCompatible = OpenAiCompatible.Snapshot();
             copy.AnthropicCompatible = AnthropicCompatible.Snapshot();
             copy.ReasoningEffort = new Dictionary<string, string>(ReasoningEffort);
+            copy.Shortcuts = new Dictionary<string, string>(Shortcuts);
+            copy.Accounts = Accounts.Select(account => account.Snapshot()).ToList();
+            copy.PrimaryRoute = PrimaryRoute == null ? null : PrimaryRoute.Snapshot();
+            copy.FallbackRoutes = FallbackRoutes.Select(route => route.Snapshot()).ToList();
             return copy;
         }
     }
@@ -130,6 +149,7 @@ namespace Margin
         public string Provider { get; set; }
         public string Model { get; set; }
         public string SessionId { get; set; }
+        public AnswerVariant[] Comparisons { get; set; }
     }
 
     internal sealed partial class Library
@@ -216,7 +236,9 @@ namespace Margin
         public void Add(Answer answer)
         {
             Write(Path.Combine(Root, "answers", answer.Id + ".json"), answer);
-            Answers.Insert(0, answer);
+            int previous = Answers.FindIndex(item => item.Id == answer.Id);
+            if (previous < 0) Answers.Insert(0, answer);
+            else Answers[previous] = answer;
         }
 
         public void Remove(Note note)

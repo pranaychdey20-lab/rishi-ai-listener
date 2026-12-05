@@ -72,6 +72,10 @@ Prefer the app files only? `Rishi-Windows.zip`, `Rishi-Apple-Silicon.zip` and `R
 
 Open **Settings** to choose the provider and model, add an API key, or sign in to ChatGPT or Claude.
 
+On Windows, tap **Left Alt** while Rishi is preparing or writing an answer to start listening for a new question. To correct the last transcript, edit it and press **Enter**. To dictate a correction, select the words, tap **Alt + Shift**, say the replacement, then tap **Alt + Shift** again. Change the shortcuts in **Settings → Keyboard shortcuts**.
+
+In **Settings → Model routing**, add named API accounts, pick the main model, and order the fallback chain. You can save multiple accounts from one provider. With **Multiple replies** enabled, select up to three fallback models to compare alongside the main answer. Saved comparisons are available in **Answers**.
+
 ### Build from source
 
 ```powershell

@@ -53,6 +53,20 @@ namespace Margin
             {
                 Require(error.Message.Contains("Select Groq API"), "The wrong provider must be reported before sending the request.");
             }
+            var taps = new TapTracker();
+            Require(taps.Key(164, true, 10) == null && taps.Key(164, false, 45) == RishiShortcuts.Defaults()["listen"],
+                "Left Alt must toggle listening on release.");
+            Require(taps.Key(164, true, 80) == null && taps.Key(160, true, 95) == null &&
+                taps.Key(160, false, 115) == null && taps.Key(164, false, 130) == RishiShortcuts.Defaults()["replace"],
+                "Alt+Shift must emit only the voice-edit gesture.");
+            var selection = new TranscriptSelection { Original = "It was past, right?", Start = 7, Length = 4 };
+            Require(selection.Replace("last.") == "It was last, right?", "Voice editing must replace only the selected text.");
+            var one = new AnswerRoute { AccountId = "one", Provider = "Groq API", Model = "example" };
+            var two = new AnswerRoute { AccountId = "two", Provider = "Groq API", Model = "example", Compare = true };
+            var three = new AnswerRoute { AccountId = "one", Provider = "Groq API", Model = "other" };
+            var routing = new Settings { FallbackRoutes = new[] { one.Snapshot(), two, two.Snapshot(), three }.ToList() };
+            Require(AnswerRoutes.Chain(routing, one).SequenceEqual(new[] { two, three }),
+                "Fallbacks must preserve order, distinguish accounts, and skip duplicate routes.");
             var library = new Library(Path.Combine(folder, "fixture", Guid.NewGuid().ToString("N")));
             var sessionFixture = Path.Combine(folder, "session-fixture", Guid.NewGuid().ToString("N"));
             var history = new Library(sessionFixture);

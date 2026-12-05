@@ -243,6 +243,7 @@ namespace Margin
         private readonly AnswerView answer = new AnswerView();
         private readonly Button copy, cancel;
         private string fullText;
+        public Func<string> HideShortcut;
 
         public StickyWindow(Action cancelRequest, Action openAnswers)
         {
@@ -279,7 +280,7 @@ namespace Margin
             answer.Margin = new Thickness(1, 7, 0, 0);
             View.Put(root, answer, 2);
             var footer = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 10, 0, 0) };
-            close.ToolTip = "Hide answer (Left Ctrl)";
+            close.ToolTip = "Hide answer";
             var open = View.Button("Open Answers", () => { Hide(); openAnswers(); });
             DockPanel.SetDock(open, Dock.Right);
             footer.Children.Add(open);
@@ -292,7 +293,7 @@ namespace Margin
             footer.Children.Add(cancel);
             View.Put(root, footer, 3);
             Content = View.Frame(root, "Note");
-            PreviewKeyDown += (sender, args) => { if (args.Key == Key.Escape) Hide(); };
+            PreviewKeyDown += (sender, args) => { if (Workspace.KeyGestureMatches(args, HideShortcut == null ? "27" : HideShortcut())) Hide(); };
         }
 
         public void Display(string subtitle, string body, bool busy)

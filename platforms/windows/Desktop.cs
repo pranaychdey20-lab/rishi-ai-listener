@@ -73,8 +73,11 @@ namespace Margin
             public readonly CancellationTokenSource Deadline;
             public bool UserCanceled { get { return manual.IsCancellationRequested; } }
             public CancellationToken Token { get { return Deadline.Token; } }
-            public string Partial;
             public string Stage;
+            public ModelReply Main;
+            public readonly List<ModelReply> Comparisons = new List<ModelReply>();
+            private readonly object cancellationGate = new object();
+            private bool disposed;
 
             public Request(string stage)
             {
@@ -83,8 +86,26 @@ namespace Margin
                 Deadline.CancelAfter(TimeSpan.FromMinutes(3));
             }
 
-            public void Cancel() { manual.Cancel(); }
-            public void Dispose() { Deadline.Dispose(); manual.Dispose(); }
+            public void Cancel()
+            {
+                Task.Run(() =>
+                {
+                    lock (cancellationGate)
+                    {
+                        if (!disposed) manual.Cancel();
+                    }
+                });
+            }
+
+            public void Dispose()
+            {
+                lock (cancellationGate)
+                {
+                    disposed = true;
+                    Deadline.Dispose();
+                    manual.Dispose();
+                }
+            }
         }
 
         private readonly Dispatcher dispatcher = Application.Current.Dispatcher;
@@ -97,6 +118,13 @@ namespace Margin
         private readonly ListeningWindow indicator;
         private readonly LiveTranscriptWindow liveTranscript;
         private readonly SpeechTranscriptWindow speechTranscript;
+        private readonly ComparisonStrip comparisons;
+        private IEnumerable<ModelReply> visibleComparisons = new ModelReply[0];
+        private Action<string> shortcutRecorder;
+        private TranscriptSelection replacementCapture;
+        private Answer shownQuestion;
+        private double singleAnswerWidth;
+        private int captureGeneration;
         private readonly GlobalKeys keys;
         private readonly DispatcherTimer timer;
         private readonly Dictionary<Window, bool> protectedWindows = new Dictionary<Window, bool>();
@@ -121,17 +149,24 @@ namespace Margin
             indicator = new ListeningWindow(ToggleListening);
             liveTranscript = new LiveTranscriptWindow();
             speechTranscript = new SpeechTranscriptWindow();
+            speechTranscript.Corrected += CorrectTranscript;
+            speechTranscript.VoiceShortcut = () => RishiShortcuts.Label(RishiShortcuts.Read(library.Preferences, "replace"));
+            comparisons = new ComparisonStrip();
+            sticky.HideShortcut = () => RishiShortcuts.Read(library.Preferences, "hideFocused");
             workspace = new Workspace(this, library);
             WatchWindow(workspace);
             WatchWindow(sticky);
             WatchWindow(indicator);
             WatchWindow(liveTranscript);
             WatchWindow(speechTranscript);
-            sticky.IsVisibleChanged += (sender, args) => { if (!sticky.IsVisible) speechTranscript.Hide(); };
+            WatchWindow(comparisons);
+            sticky.LocationChanged += (sender, args) => PositionComparisons();
+            sticky.SizeChanged += (sender, args) => PositionComparisons();
+            sticky.IsVisibleChanged += (sender, args) => { if (!sticky.IsVisible) { speechTranscript.Hide(); comparisons.Hide(); } };
             sticky.LocationChanged += (sender, args) => { if (speechTranscript.IsVisible) speechTranscript.Place(sticky); };
             sticky.SizeChanged += (sender, args) => { if (speechTranscript.IsVisible) speechTranscript.Place(sticky); };
             indicator.IsVisibleChanged += (sender, args) => { if (!indicator.IsVisible) liveTranscript.Hide(); };
-            foreach (Window overlay in new Window[] { sticky, indicator, liveTranscript, speechTranscript })
+            foreach (Window overlay in new Window[] { sticky, indicator, liveTranscript, speechTranscript, comparisons })
                 overlay.Closing += (sender, args) => { if (!Exiting) { args.Cancel = true; overlay.Hide(); } };
 
             trayIcon = Icon.ExtractAssociatedIcon(typeof(Desktop).Assembly.Location);
@@ -220,22 +255,81 @@ namespace Margin
             OpenWorkspace();
         }
 
-        private void Hotkey(int tap)
+        public void RecordShortcut(Action<string> record) { shortcutRecorder = record; }
+
+        private void Hotkey(string tap)
         {
             if (Exiting) return;
-            switch (tap)
+            if (shortcutRecorder != null)
             {
-                case 0xA4: ToggleListening(); break;
-                case 0xA5: CaptureScreen(); break;
-                case 0xA2: sticky.Hide(); break;
+                var record = shortcutRecorder;
+                shortcutRecorder = null;
+                record(tap);
+                return;
             }
+
+            var prefs = library.Preferences;
+            if (tap == RishiShortcuts.Read(prefs, "listen")) ToggleListening();
+            else if (tap == RishiShortcuts.Read(prefs, "screen")) CaptureScreen();
+            else if (tap == RishiShortcuts.Read(prefs, "hide")) sticky.Hide();
+            else if (tap == RishiShortcuts.Read(prefs, "replace")) ToggleReplacement();
+        }
+
+        private void Supersede(bool clearVisuals = true)
+        {
+            Request previous = request;
+            request = null;
+            if (previous != null) previous.Cancel();
+            if (clearVisuals) ClearComparisons();
+        }
+
+        private void ClearComparisons()
+        {
+            visibleComparisons = new ModelReply[0];
+            comparisons.Clear();
+            if (singleAnswerWidth > 0)
+            {
+                sticky.Width = singleAnswerWidth;
+                singleAnswerWidth = 0;
+            }
+        }
+
+        private void PositionComparisons()
+        {
+            if (!visibleComparisons.Any()) return;
+            dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(RenderComparisons));
+        }
+
+        private void RenderComparisons()
+        {
+            if (Exiting || !sticky.IsVisible || !visibleComparisons.Any()) return;
+            if (singleAnswerWidth == 0) singleAnswerWidth = sticky.Width;
+            comparisons.Render(sticky, visibleComparisons, library.Preferences.ExcludeFromCapture);
+        }
+
+        private void ToggleReplacement()
+        {
+            if (replacementCapture != null && recorder != null) { recorder.Stop(); return; }
+            if (recorder != null || shownQuestion == null) return;
+            var selection = speechTranscript.Selection();
+            if (selection == null) return;
+            Supersede(false);
+            Listen(selection);
+        }
+
+        private async void CorrectTranscript(string corrected)
+        {
+            if (shownQuestion == null || recorder != null || Exiting) return;
+            Answer original = shownQuestion;
+            Supersede();
+            await AskCore(original.Source, "Reading corrected transcript…", job => Task.FromResult(corrected), revision: original);
         }
 
         private void RefreshControls()
         {
             workspace.RefreshStatus();
             trayListen.Text = Listening ? "Stop listening" : "Start listening";
-            trayListen.Enabled = !Busy;
+            trayListen.Enabled = true;
             trayScreen.Enabled = !Busy && !Listening;
             tray.Text = Listening ? "Rishi · Listening" : Busy ? "Rishi · Answering" : "Rishi";
             if (Listening || Busy) timer.Start();
@@ -245,24 +339,35 @@ namespace Margin
         private void RefreshOverlays()
         {
             if (recorder != null && indicator.IsVisible) indicator.Update(listenTime.Elapsed, recorder.Level);
-            if (request != null && sticky.IsVisible)
-                sticky.Display(request.Stage, Volatile.Read(ref request.Partial), true);
+            if (request != null && sticky.IsVisible && (request.Main != null || request.Comparisons.Count == 0))
+            {
+                ModelReply reply = request.Main;
+                sticky.Display(reply == null ? request.Stage : reply.Label, reply == null ? null : reply.Body ?? reply.Partial, true);
+            }
+            RenderComparisons();
         }
 
         public void ToggleListening()
         {
             if (Exiting) return;
             if (recorder != null) { recorder.Stop(); return; }
-            if (!Busy) Listen();
+            Supersede(false);
+            shownQuestion = null;
+            Listen();
         }
 
-        private async void Listen()
+        private async void Listen(TranscriptSelection selection = null)
         {
             if (!SpeechEngineReady) { ShowMessage("Voice setup", "Install the selected speech model in Settings > Voice models (or choose an installed one). Then tap Left Alt again."); return; }
             var settings = library.Preferences.Snapshot();
+            var correction = selection == null ? null : shownQuestion;
+            replacementCapture = selection;
+            if (selection != null) settings.MicrophoneOnly = true;
             var recognizer = settings.Engine() == "Sherpa-ONNX" ? GetSherpa() : null;
             var session = new ListeningSession(library, settings, recognizer);
             recorder = session;
+            int capture = ++captureGeneration;
+            ClearComparisons();
             int transcriptPending = 0;
             session.PartialChanged += () =>
             {
@@ -276,7 +381,7 @@ namespace Margin
             Exception failure = null;
             try
             {
-                sticky.Hide();
+                if (selection == null) sticky.Hide();
                 RefreshControls();
                 bool ready = (await session.Started).All(value => value);
                 if (ready && !Exiting && !session.Stopped.IsCompleted)
@@ -284,7 +389,7 @@ namespace Margin
                     listenTime.Restart();
                     indicator.Update(TimeSpan.Zero, 0);
                     indicator.Open(settings.ExcludeFromCapture);
-                    if (session.StreamsTranscript)
+                    if (session.StreamsTranscript && selection == null)
                     {
                         liveTranscript.Update(session.Partial);
                         liveTranscript.Open(indicator, settings.ExcludeFromCapture);
@@ -297,21 +402,36 @@ namespace Margin
                     {
                         await session.ReleaseSpeechAsync();
                         FinishListening();
-                        ShowMessage("No audio captured", "Check Audio source and the selected Windows input or output in Settings. Start speaking when the Listening indicator appears.");
+                        if (selection == null)
+                            ShowMessage("No audio captured", "Check Audio source and the selected Windows input or output in Settings. Start speaking when the Listening indicator appears.");
+                        else speechTranscript.Report("No clear replacement. Select the text and try again.");
                     }
                     else
                     {
                         FinishListening();
-                        await AskCore(session.SourceName, "Transcribing locally…", job => TranscribeAndRelease(session, job.Token));
+                        if (correction == null)
+                            await AskCore(session.SourceName, "Transcribing locally…", job => TranscribeAndRelease(session, job.Token));
+                        else
+                            await AskCore(correction.Source, "Transcribing replacement…", async job =>
+                            {
+                                string replacement = await TranscribeAndRelease(session, job.Token);
+                                return selection.Replace(replacement);
+                            }, revision: correction);
                     }
                 }
             }
             catch (Exception error) { failure = error; }
             await session.ReleaseSpeechAsync();
-            if (session.UsesNemotron && !Exiting && !sherpaIdle.IsEnabled) sherpaIdle.Start();
+            if (session.UsesNemotron && recorder == null && !Exiting && !sherpaIdle.IsEnabled) sherpaIdle.Start();
             if (recorder == session) recorder = null;
             session.Dispose();
-            if (failure != null && !Exiting) { FinishListening(); ShowMessage("Listening stopped", failure.Message); }
+            if (failure != null && capture == captureGeneration && recorder == null && request == null && !Exiting)
+            {
+                FinishListening();
+                if (correction != null)
+                    speechTranscript.Report("Replacement failed. Select the text and try again.");
+                else ShowMessage("Listening stopped", failure.Message);
+            }
         }
 
         private static async Task<string> TranscribeAndRelease(ListeningSession session, CancellationToken token)
@@ -329,6 +449,7 @@ namespace Margin
         private void FinishListening()
         {
             recorder = null;
+            replacementCapture = null;
             listenTime.Stop();
             indicator.Hide();
             RefreshControls();
@@ -337,12 +458,16 @@ namespace Margin
         public async void Ask(string question)
         {
             if (Busy || Listening || Exiting) return;
+            Supersede();
+            shownQuestion = null;
             await AskCore("Typed", "Preparing an answer…", job => Task.FromResult(question));
         }
 
         public async void CaptureScreen()
         {
             if (Busy || Listening || Exiting) return;
+            Supersede();
+            shownQuestion = null;
             Rectangle rectangle = ScreenCapture.Target();
             string path = Path.Combine(library.Scratch, Guid.NewGuid().ToString("N") + ".jpg");
             sticky.Hide();
@@ -352,91 +477,227 @@ namespace Margin
                 await AskCore("Screenshot", "Reading the screen…", async job =>
                 {
                     await Task.Run(() => ScreenCapture.Save(rectangle, path), job.Token);
-                    if (!Exiting && !job.UserCanceled) sticky.Open();
+                    if (Current(job) && !job.UserCanceled) sticky.Open();
                     return await ScreenCapture.ReadText(path, library.Work, job.Token);
                 }, path);
             }
             finally { Cli.TryDelete(path); }
         }
 
-        private async Task AskCore(string source, string stage, Func<Request, Task<string>> prepare, string screenshot = null)
+        private bool Current(Request job) { return !Exiting && request == job; }
+
+        private async Task AskCore(string source, string stage, Func<Request, Task<string>> prepare, string screenshot = null, Answer revision = null)
         {
-            using (var job = new Request(stage))
             {
+                var job = new Request(stage);
                 var settings = library.Preferences.Snapshot();
                 Note[] notes = library.Notes.ToArray();
-                QuestionSession session = library.ActiveSession;
+                QuestionSession session = revision == null ? library.ActiveSession :
+                    library.Sessions.FirstOrDefault(item => item.Id == revision.SessionId) ?? library.ActiveSession;
                 bool spoken = Providers.IsAudioSource(source);
+                bool reserveTranscript = spoken && revision == null;
+                string id = revision == null ? Guid.NewGuid().ToString("N") : revision.Id;
+                Answer earlier = library.Answers.FirstOrDefault(item => item.Id == id);
                 request = job;
                 try
                 {
-                    speechTranscript.Hide();
-                    sticky.Display(stage, null, true);
-                    if (screenshot == null) sticky.Open(spoken ? SpeechTranscriptWindow.Space : 0);
-                    RefreshControls();
-                    string question = await prepare(job);
-                    if (spoken)
+                    Exception failure = null;
+                    try
                     {
-                        question = RoboticsVocabulary.Normalize(question);
-                        speechTranscript.Open(sticky, question, library.Preferences.ExcludeFromCapture);
+                        if (revision == null) speechTranscript.Hide();
+                        sticky.Display(stage, null, true);
+                        if (screenshot == null) sticky.Open(reserveTranscript ? SpeechTranscriptWindow.Space : 0);
+                        RefreshControls();
+                        string question = await prepare(job);
+                        if (!Current(job)) return;
+                        if (spoken && revision == null) question = RoboticsVocabulary.Normalize(question);
+                        if (spoken)
+                        {
+                            shownQuestion = new Answer { Id = id, Source = source, Question = question,
+                                SessionId = session.Id, Created = revision == null ? DateTime.UtcNow : revision.Created };
+                            speechTranscript.Open(sticky, question, library.Preferences.ExcludeFromCapture);
+                        }
+                        job.Token.ThrowIfCancellationRequested();
+                        string local = NotesInventory(question, notes);
+                        ModelReply main = null;
+                        if (local == null)
+                        {
+                            string ignore = earlier == null ? "" : earlier.Question;
+                            string history = Library.QuestionContext(session, question, ignore);
+                            string priorAnswers = settings.IncludeAnswersInContext ? library.AnswerContext(session, question, id) : "";
+                            string context = notes.Length == 0 ? "" : await Task.Run(() => Library.Context(notes, question, history), job.Token);
+                            if (!Current(job)) return;
+                            main = await AnswerWithRoutes(job, settings, source, question, context, history, priorAnswers, screenshot);
+                            if (!Current(job)) return;
+                        }
+                        string body = local ?? main.Body;
+                        var answer = new Answer { Id = id, Created = revision == null ? DateTime.UtcNow : revision.Created, Source = source,
+                            Question = source == "Screenshot" ? "Question from screenshot" : question, Body = body,
+                            SessionId = session.Id, Provider = local != null ? "Rishi" : main.Route.Provider,
+                            Model = local != null ? "Lecture notes" : main.Label };
+                        job.Token.ThrowIfCancellationRequested();
+
+                        if (spoken) shownQuestion = answer;
+                        sticky.Display(Subtitle(answer), answer.Body, false);
+                        if (earlier == null) library.RememberQuestion(session, question);
+                        else library.ReviseQuestion(session, earlier.Question, question);
+                        library.Add(answer);
+                        workspace.NewAnswer(answer);
+
+                        if (job.Comparisons.Count > 0)
+                        {
+                            await Task.WhenAll(job.Comparisons.Select(reply => reply.Running));
+                            if (!Current(job) || job.Token.IsCancellationRequested) return;
+                            answer.Comparisons = job.Comparisons.Where(reply => !reply.MovedToMain && reply.Body != null)
+                                .Select(reply => new AnswerVariant { ModelLabel = reply.Label, Body = reply.Body }).ToArray();
+                            library.Add(answer);
+                            sticky.Display(Subtitle(answer), answer.Body, false);
+                            RenderComparisons();
+                        }
                     }
-                    string history = Library.QuestionContext(session, question);
-                    string earlierAnswers = settings.IncludeAnswersInContext ? library.AnswerContext(session, question) : "";
-                    library.RememberQuestion(session, question);
-                    job.Stage = "Answering with " + settings.Provider + "…";
-                    string context = notes.Length == 0 ? "" : await Task.Run(() => Library.Context(notes, question, history), job.Token);
-                    string prompt = Providers.Prompt(question, source, context, settings.Search && (!ApiProvider.IsApi(settings.Provider) || ApiProvider.SupportsWebSearch(settings.Provider)), history, earlierAnswers);
-                    string body = await Task.Run(() => Providers.Answer(settings, prompt, screenshot, library.Work, text =>
+                    catch (Exception error) { failure = error; }
+                    if (failure != null)
                     {
-                        if (Interlocked.Exchange(ref job.Partial, text) == null && !string.IsNullOrEmpty(text))
-                            dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(() =>
+                        if (!Current(job)) return;
+                        if (job.Token.IsCancellationRequested)
+                            sticky.Display(job.UserCanceled ? "Answer canceled" : "Answer timed out", null, false);
+                        else
+                        {
+                            sticky.Display("Could not complete this answer", failure.Message, false);
+                            if (screenshot != null && !File.Exists(screenshot)) sticky.Open();
+                            if (job.Comparisons.Count > 0)
                             {
-                                if (request == job && sticky.IsVisible)
-                                    sticky.Display(job.Stage, Volatile.Read(ref job.Partial), true);
-                            }));
-                    }, job.Token), job.Token);
-                    if (Exiting) return;
-                    string label = source == "Screenshot" ? "Question from screenshot" : question;
-                    var answer = new Answer { Id = Guid.NewGuid().ToString("N"), Created = DateTime.UtcNow, Source = source, Question = label,
-                        Body = body, SessionId = session.Id, Provider = settings.Provider, Model = string.IsNullOrWhiteSpace(settings.Model) ? "CLI default" : settings.Model };
-                    try { library.Add(answer); }
-                    catch (Exception error)
-                    {
-                        sticky.Display("Answer could not be saved · " + error.Message, answer.Body, false);
-                        return;
-                    }
-                    sticky.Display(Subtitle(answer), answer.Body, false);
-                    workspace.NewAnswer(answer);
-                }
-                catch (Exception error)
-                {
-                    if (Exiting) return;
-                    if (job.Token.IsCancellationRequested)
-                        sticky.Display(job.UserCanceled ? "Answer canceled" : "Answer timed out", null, false);
-                    else
-                    {
-                        sticky.Display("Could not complete this answer", error.Message, false);
-                        if (screenshot != null && !File.Exists(screenshot)) sticky.Open();
+                                job.Main = null;
+                                await Task.WhenAll(job.Comparisons.Select(reply => reply.Running));
+                                if (!Current(job) || job.Token.IsCancellationRequested) return;
+                                sticky.Display("Could not complete this answer", failure.Message, false);
+                                RenderComparisons();
+                            }
+                        }
                     }
                 }
                 finally
                 {
-                    request = null;
-                    if (!Exiting) RefreshControls();
+                    if (job.Comparisons.Count > 0)
+                    {
+                        if (!Current(job) || job.Token.IsCancellationRequested) job.Cancel();
+                        DisposeAfterComparisons(job);
+                    }
+                    else job.Dispose();
+                    if (request == job)
+                    {
+                        request = null;
+                        if (!Exiting) RefreshControls();
+                    }
                 }
             }
         }
 
-        private static string Subtitle(Answer answer) { return answer.Source + " · " + answer.Provider + " · " + answer.Model; }
+        private static void DisposeAfterComparisons(Request job)
+        {
+            Task.WhenAll(job.Comparisons.Select(reply => reply.Running)).ContinueWith(ignored => job.Dispose(), TaskScheduler.Default);
+        }
+
+        private async Task<ModelReply> AnswerWithRoutes(Request job, Settings settings, string source, string question,
+            string context, string history, string priorAnswers, string screenshot)
+        {
+            var primary = AnswerRoutes.Primary(settings);
+            var chain = AnswerRoutes.Chain(settings, primary);
+            var started = new Dictionary<string, ModelReply>();
+            Func<AnswerRoute, ModelReply> start = route =>
+            {
+                var reply = new ModelReply(route, AnswerRoutes.Label(settings, route));
+                started.Add(route.Key, reply);
+                reply.Running = RunReply(job, settings, reply, source, question, context, history, priorAnswers, screenshot);
+                return reply;
+            };
+
+            job.Main = start(primary);
+            if (settings.MultipleReplies)
+            {
+                foreach (AnswerRoute route in chain.Where(item => item.Compare).Take(AnswerRoutes.MaxComparisons))
+                    job.Comparisons.Add(start(route));
+                visibleComparisons = job.Comparisons;
+                RenderComparisons();
+            }
+
+            foreach (AnswerRoute route in new[] { primary }.Concat(chain))
+            {
+                job.Token.ThrowIfCancellationRequested();
+                if (!Current(job)) throw new OperationCanceledException();
+                ModelReply reply;
+                bool reuse = settings.MultipleReplies && started.TryGetValue(route.Key, out reply);
+                if (route.Key == primary.Key) reply = job.Main;
+                else if (!reuse) reply = start(route);
+                else
+                {
+                    reply = started[route.Key];
+                    reply.MovedToMain = true;
+                    RenderComparisons();
+                }
+                job.Main = reply;
+                sticky.Display(reply.Label, reply.Body ?? reply.Partial, true);
+                await reply.Running;
+                if (reply.Body != null) return reply;
+                job.Token.ThrowIfCancellationRequested();
+                if (reply.Error == null) throw new InvalidOperationException("The model did not return an answer.");
+                if (!ApiProvider.IsLimited(reply.Error) && (ApiProvider.IsApi(route.Provider) ||
+                    !System.Text.RegularExpressions.Regex.IsMatch(reply.Error.Message, "rate limit|usage limit|quota|credit balance", System.Text.RegularExpressions.RegexOptions.IgnoreCase)))
+                    throw reply.Error;
+            }
+            throw new InvalidOperationException("The configured models reached their usage limits.");
+        }
+
+        private Task RunReply(Request job, Settings settings, ModelReply reply, string source, string question,
+            string context, string history, string priorAnswers, string screenshot)
+        {
+            return Task.Run(async () =>
+            {
+                try
+                {
+                    job.Token.ThrowIfCancellationRequested();
+                    var selected = AnswerRoutes.Resolve(settings, reply.Route);
+                    bool web = selected.Search && (!ApiProvider.IsApi(selected.Provider) || ApiProvider.SupportsWebSearch(selected.Provider));
+                    string prompt = Providers.Prompt(question, source, context, web, history, priorAnswers);
+                    reply.Body = await Providers.Answer(selected, prompt, screenshot, library.Work, text =>
+                    {
+                        bool first = reply.Partial == null;
+                        reply.Partial = text;
+                        if (first)
+                            dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(() =>
+                            {
+                                if (Current(job) && job.Main == reply && sticky.IsVisible) sticky.Display(reply.Label, reply.Partial, true);
+                            }));
+                    }, job.Token).ConfigureAwait(false);
+                }
+                catch (Exception error) { reply.Error = error; }
+            });
+        }
+
+        internal static string NotesInventory(string question, Note[] notes)
+        {
+            if (!System.Text.RegularExpressions.Regex.IsMatch(question.Trim(),
+                @"^(?:microphone:\s*|pc audio:\s*)?(?:(?:what|which) (?:documents|files|pdfs|notes) (?:(?:can (?:you|i)|you can|are) )?(?:refer(?:\s+(?:to|from))?|use|loaded|available|imported)(?: (?:right now|now|here))?|list (?:the |my )?(?:imported |available |loaded )?(?:documents|files|pdfs|notes))[?.!]*$",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return null;
+            return notes.Length == 0 ? "There are no notes in the Lecture notes tab." :
+                "I can refer to these imported files:\n\n" + string.Join("\n", notes.Select(note => "- " + note.Name));
+        }
+
+        private static string Subtitle(Answer answer) { return answer.Source + " · " + (answer.Model != null && answer.Model.Contains(" · ") ? answer.Model : answer.Provider + " · " + answer.Model); }
 
         public void OpenAnswer(Answer answer)
         {
             if (Busy) { sticky.Open(); return; }
+            Supersede();
+            shownQuestion = answer;
             speechTranscript.Hide();
             sticky.Display(Subtitle(answer), answer.Body, false);
             bool spoken = Providers.IsAudioSource(answer.Source) && !string.IsNullOrWhiteSpace(answer.Question);
             sticky.Open(spoken ? SpeechTranscriptWindow.Space : 0);
             if (spoken) speechTranscript.Open(sticky, answer.Question, library.Preferences.ExcludeFromCapture);
+            visibleComparisons = (answer.Comparisons ?? new AnswerVariant[0]).Select(item =>
+                new ModelReply(null, item.ModelLabel) { Body = item.Body }).ToArray();
+            RenderComparisons();
         }
 
         private void ShowMessage(string title, string message)

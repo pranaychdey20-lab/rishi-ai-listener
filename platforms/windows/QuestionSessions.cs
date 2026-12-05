@@ -106,6 +106,18 @@ namespace Margin
             SaveSessionBook(sessionBook.ActiveId, sessionBook.Sessions.Select(s => s.Id == next.Id ? next : s).ToList());
         }
 
+        public void ReviseQuestion(QuestionSession session, string oldText, string newText)
+        {
+            var current = sessionBook.Sessions.FirstOrDefault(item => item.Id == session.Id);
+            if (current == null || string.IsNullOrWhiteSpace(newText)) return;
+            var questions = (current.Questions ?? new List<string>()).ToList();
+            int position = questions.LastIndexOf(CompactQuestion(oldText ?? ""));
+            if (position < 0) { RememberQuestion(session, newText); return; }
+            questions[position] = CompactQuestion(newText);
+            var next = new QuestionSession { Id = current.Id, Name = current.Name, Questions = questions };
+            SaveSessionBook(sessionBook.ActiveId, sessionBook.Sessions.Select(item => item.Id == next.Id ? next : item).ToList());
+        }
+
         private void SaveSessionBook(string id, List<QuestionSession> sessions, List<string> deleted = null, int? number = null)
         {
             var next = new QuestionSessionBook { ActiveId = id, Sessions = sessions,
@@ -115,24 +127,25 @@ namespace Margin
             sessionBook = next;
         }
 
-        public static string QuestionContext(QuestionSession session, string question)
+        public static string QuestionContext(QuestionSession session, string question, string ignored = "")
         {
             if (session.Questions == null || session.Questions.Count == 0) return "";
             var terms = new HashSet<string>(Words.Matches(question.ToLowerInvariant()).Cast<Match>()
                 .Select(m => m.Value).Where(w => !StopWords.Contains(w)));
             question = CompactQuestion(question);
+            ignored = CompactQuestion(ignored);
             var previous = session.Questions.Select((text, index) => new { Text = text, Index = index,
                 Relevance = Words.Matches(text.ToLowerInvariant()).Cast<Match>().Select(m => m.Value).Distinct().Count(terms.Contains) })
-                .Where(item => item.Text != question).ToArray();
+                .Where(item => item.Text != question && item.Text != ignored).ToArray();
             var selected = previous.Reverse().Take(2).Concat(previous.Where(item => item.Relevance > 0)
                 .OrderByDescending(item => item.Relevance).ThenByDescending(item => item.Index)).Distinct().Take(5).OrderBy(item => item.Index);
             return string.Join("\n", selected.Select(item => "- " + CompactQuestion(item.Text)));
         }
 
-        public string AnswerContext(QuestionSession session, string question)
+        public string AnswerContext(QuestionSession session, string question, string ignoredId = null)
         {
             return string.Join("\n\n", Answers.Where(answer => answer.SessionId == session.Id
-                && answer.Question != question && !string.IsNullOrWhiteSpace(answer.Body))
+                && answer.Id != ignoredId && answer.Question != question && !string.IsNullOrWhiteSpace(answer.Body))
                 .Take(2).Reverse().Select(answer => "Question: " + CompactQuestion(answer.Question ?? "Previous question")
                     + "\nAnswer: " + CompactAnswer(answer.Body)));
         }

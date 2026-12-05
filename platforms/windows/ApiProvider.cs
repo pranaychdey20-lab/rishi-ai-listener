@@ -23,6 +23,7 @@ namespace Margin
         {
             // Direct csc builds inherit legacy .NET Framework defaults. These APIs need TLS 1.2.
             System.Net.ServicePointManager.SecurityProtocol = System.Net.SecurityProtocolType.Tls12;
+            ServicePointManager.DefaultConnectionLimit = Math.Max(8, ServicePointManager.DefaultConnectionLimit);
             client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false });
         }
 
@@ -59,7 +60,7 @@ namespace Margin
             return new UriBuilder(uri) { Path = path + "/" }.Uri;
         }
 
-        private static string Credential(string provider, Uri endpoint)
+        private static string Credential(string provider, Uri endpoint, string accountId)
         {
             string name = provider == "Groq API" ? "groq" : Claude(provider) ? "anthropic" : "openai";
             if (IsCustom(provider))
@@ -68,12 +69,18 @@ namespace Margin
                     name += "-" + Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(endpoint.AbsoluteUri)))
                         .TrimEnd('=').Replace('+', '-').Replace('/', '_');
             }
+            if (!string.IsNullOrEmpty(accountId))
+            {
+                Guid parsed;
+                if (!Guid.TryParseExact(accountId, "N", out parsed)) throw new InvalidOperationException("Invalid provider account.");
+                name += "-" + accountId;
+            }
             return Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "data", "credentials", name + ".bin"));
         }
 
-        public static void SaveKey(string provider, string key, Uri endpoint = null)
+        public static void SaveKey(string provider, string key, Uri endpoint = null, string accountId = null)
         {
-            string file = Credential(provider, endpoint);
+            string file = Credential(provider, endpoint, accountId);
             Directory.CreateDirectory(Path.GetDirectoryName(file));
             var protectedBytes = ProtectedData.Protect(Encoding.UTF8.GetBytes(key), null, DataProtectionScope.CurrentUser);
             string temporary = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -85,9 +92,9 @@ namespace Margin
             }
             finally { File.Delete(temporary); }
         }
-        public static string ReadKey(string provider, Uri endpoint = null)
+        public static string ReadKey(string provider, Uri endpoint = null, string accountId = null)
         {
-            string file = Credential(provider, endpoint);
+            string file = Credential(provider, endpoint, accountId);
             if (IsCustom(provider) && !File.Exists(file)) return "";
             if (!File.Exists(file)) throw new InvalidOperationException("Add an API key in Settings.");
             try { return Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(file), null, DataProtectionScope.CurrentUser)); }
@@ -101,12 +108,26 @@ namespace Margin
             return fields != null && fields.TryGetValue(key, out result) ? result : null;
         }
         private static string StringField(object value, string key) { return Field(value, key) as string ?? ""; }
+        internal static void DeleteKey(AnswerAccount account)
+        {
+            Uri endpoint = Endpoint(account.Provider, account.Connection == null ? null : account.Connection.Endpoint);
+            File.Delete(Credential(account.Provider, endpoint, account.Id));
+        }
+
+        internal static bool IsLimited(Exception error)
+        {
+            var rejection = error as Rejected;
+            return rejection != null && rejection.Limited;
+        }
+
         private sealed class Rejected : InvalidOperationException
         {
-            public readonly bool RetryReasoning, RetryStreaming;
+            public readonly bool RetryReasoning, RetryStreaming, Limited;
             public Rejected(string provider, HttpStatusCode status, string details)
                 : base(provider + " returned HTTP " + (int)status + ". Check the endpoint, key and model access.")
             {
+                Limited = (int)status == 429 || (int)status == 402 ||
+                    details.IndexOf("insufficient_quota", StringComparison.OrdinalIgnoreCase) >= 0;
                 if ((int)status != 400 && (int)status != 422) return;
                 string error = details.ToLowerInvariant();
                 RetryReasoning = error.Contains("reasoning") || error.Contains("effort") ||
@@ -193,7 +214,8 @@ namespace Margin
             var connection = settings.Connection(provider);
             Uri endpoint = Endpoint(provider, connection == null ? null : connection.Endpoint);
             bool bearer = connection != null && connection.Bearer;
-            string key = ReadKey(provider, endpoint);
+            var account = settings.RoutedAccount;
+            string key = ReadKey(provider, endpoint, account == null ? null : account.Id);
             bool claude = Claude(provider);
             bool responses = provider == "OpenAI API" || (provider == "OpenAI-compatible API" && connection.Responses);
             var blocks = new List<object> { new { type = responses ? "input_text" : "text", text = prompt } };
@@ -312,7 +334,14 @@ namespace Margin
                         var evt = json.DeserializeObject(data);
                         string type = StringField(evt, "type");
                         if (type == "error" || type == "response.failed" || Field(evt, "error") != null)
+                        {
+                            object error = Field(evt, "error") ?? Field(Field(evt, "response"), "error");
+                            string code = StringField(error, "code") + " " + StringField(error, "type");
+                            if (code.IndexOf("rate_limit", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                code.IndexOf("insufficient_quota", StringComparison.OrdinalIgnoreCase) >= 0)
+                                throw new Rejected("The provider", (HttpStatusCode)429, code);
                             throw new InvalidOperationException("The provider ended the answer stream with an error.");
+                        }
                         string delta = type == "response.output_text.delta" ? StringField(evt, "delta")
                             : type == "content_block_delta" ? StringField(Field(evt, "delta"), "text")
                             : StringField(Field(Objects(Field(evt, "choices")).FirstOrDefault(), "delta"), "content");

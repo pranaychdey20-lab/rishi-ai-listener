@@ -162,8 +162,10 @@ namespace Margin
 
         internal static string AnswerInstructions(Settings settings)
         {
-            return string.IsNullOrWhiteSpace(settings.AnswerPrompt) ? Instructions
+            string style = string.IsNullOrWhiteSpace(settings.AnswerPrompt) ? Instructions
                 : Instructions + "\n\nThe user set these preferences for how answers should be written:\n" + settings.AnswerPrompt.Trim();
+            return settings.NotesWithBackground ? style +
+                "\nUse the lecture notes first. Name the source files. You may add relevant background knowledge beyond the notes and identify it clearly, even if earlier preferences call for a notes-only answer." : style;
         }
 
         public static string Prompt(string question, string source, string context, bool web, string earlierQuestions = "", string earlierAnswers = "")

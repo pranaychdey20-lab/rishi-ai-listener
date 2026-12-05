@@ -12,7 +12,7 @@ using Microsoft.Win32;
 
 namespace Margin
 {
-    internal sealed class Workspace : Window
+    internal sealed partial class Workspace : Window
     {
         private readonly Library library;
         private readonly Desktop desktop;
@@ -195,6 +195,7 @@ namespace Margin
                     entry.Value.BorderBrush = Brushes.Transparent;
                 }
             }
+            desktop.RecordShortcut(null);
             listenButton = screenshotButton = askButton = reopenButton = null;
             modelPicker = null;
             captureStatus = null;
@@ -210,12 +211,12 @@ namespace Margin
 
         public void RefreshStatus()
         {
-            headerStatus.Text = sidebarStatus.Text = desktop.Listening ? "Listening" : desktop.Busy ? "Preparing an answer" : "Ready · " + library.Preferences.Provider;
+            headerStatus.Text = sidebarStatus.Text = desktop.Listening ? "Listening" : desktop.Busy ? "Preparing an answer" : "Ready · " + AnswerRoutes.Primary(library.Preferences).Provider;
             if (listenButton != null)
             {
                 listenButtonCaption.Text = desktop.Listening ? "Stop listening" : "Start listening";
                 AutomationProperties.SetName(listenButton, listenButtonCaption.Text);
-                listenButton.IsEnabled = !desktop.Busy;
+                listenButton.IsEnabled = true;
                 screenshotButton.IsEnabled = !desktop.Busy && !desktop.Listening;
                 askButton.IsEnabled = !desktop.Busy && !desktop.Listening && !string.IsNullOrWhiteSpace(draft);
             }
@@ -272,7 +273,7 @@ namespace Margin
             questionInput.TextChanged += (sender, args) => { draft = questionInput.Text; placeholder.Visibility = draft.Length == 0 ? Visibility.Visible : Visibility.Collapsed; if (askButton != null) RefreshStatus(); };
             questionInput.PreviewKeyDown += (sender, args) =>
             {
-                if (args.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Control && askButton.IsEnabled)
+                if (KeyGestureMatches(args, RishiShortcuts.Read(library.Preferences, "ask")) && askButton.IsEnabled)
                 {
                     SubmitDraft();
                     args.Handled = true;
@@ -311,8 +312,8 @@ namespace Margin
             screenshotButton.Content = ButtonLabel(Glyph("\uE7F4"), View.Text("Read screen", 14, "Ink", true));
             AutomationProperties.SetName(screenshotButton, "Read screen");
             View.Paint(listenButton, Control.BackgroundProperty, "NightSelected");
-            View.Put(captures, CaptureCard("Listen", "Tap again to stop and answer.", "Left Alt", "\uE720", listenButton));
-            View.Put(captures, CaptureCard("Screenshot", "Read the question on the active display.", "Right Alt", "\uE7F4", screenshotButton), 0, 2);
+            View.Put(captures, CaptureCard("Listen", "Tap again to stop and answer.", RishiShortcuts.Label(RishiShortcuts.Read(library.Preferences, "listen")), "\uE720", listenButton));
+            View.Put(captures, CaptureCard("Screenshot", "Read the question on the active display.", RishiShortcuts.Label(RishiShortcuts.Read(library.Preferences, "screen")), "\uE7F4", screenshotButton), 0, 2);
             stack.Children.Add(captures);
             var source = View.Card(AudioSourcePicker(), "Surface", new Thickness(20, 11, 20, 11), 14);
             View.Pad(source, 13);
@@ -590,6 +591,22 @@ namespace Margin
             var body = new AnswerView();
             body.Render(item.Body);
             View.Put(grid, body, 1);
+            if (item.Comparisons != null && item.Comparisons.Length > 0)
+            {
+                var picks = new ComboBox { Margin = new Thickness(0, 5, 0, 0),
+                    ItemsSource = new[] { "Main answer" }.Concat(item.Comparisons.Select(reply => reply.ModelLabel)).ToArray(), SelectedIndex = 0 };
+                AutomationProperties.SetName(picks, "Saved model reply");
+                picks.SelectionChanged += (sender, args) =>
+                {
+                    if (picks.SelectedIndex < 0) return;
+                    body.Render(picks.SelectedIndex == 0 ? item.Body : item.Comparisons[picks.SelectedIndex - 1].Body);
+                };
+                var header = new StackPanel();
+                grid.Children.Remove(caption);
+                header.Children.Add(caption);
+                header.Children.Add(picks);
+                View.Put(grid, header);
+            }
             var footer = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 9, 0, 0) };
             reopenButton = View.Button("Open sticky note", () => desktop.OpenAnswer(item));
             reopenButton.IsEnabled = !desktop.Busy;
@@ -911,8 +928,16 @@ namespace Margin
             var modelsCard = View.Card(model);
             View.Pad(modelsCard, 12);
             stack.Children.Add(modelsCard);
+            var routes = RoutingSettings();
+            View.Pad(routes, 12);
+            stack.Children.Add(routes);
+            var shortcuts = ShortcutSettings();
+            View.Pad(shortcuts, 12);
+            stack.Children.Add(shortcuts);
 
             var capture = new StackPanel();
+            capture.Children.Add(Option("Notes first, with background knowledge", library.Preferences.NotesWithBackground,
+                enabled => { library.Preferences.NotesWithBackground = enabled; StoreSettings(); }));
             capture.Children.Add(Option("Enable web search", library.Preferences.Search, enabled => { library.Preferences.Search = enabled; StoreSettings(); }));
             var exclude = Option("Exclude Rishi windows from screen capture", library.Preferences.ExcludeFromCapture, enabled =>
             {
@@ -1045,6 +1070,17 @@ namespace Margin
             else if (library.Preferences.Provider == "Claude") library.Preferences.ClaudeModel = value;
             else library.Preferences.CodexModel = value;
             StoreSettings();
+        }
+
+        internal static bool KeyGestureMatches(KeyEventArgs args, string chord)
+        {
+            Key key = args.Key == Key.System ? args.SystemKey : args.Key;
+            var modifiers = Keyboard.Modifiers;
+            var keys = new List<int> { KeyInterop.VirtualKeyFromKey(key) };
+            if ((modifiers & ModifierKeys.Control) != 0) keys.Add(17);
+            if ((modifiers & ModifierKeys.Shift) != 0) keys.Add(16);
+            if ((modifiers & ModifierKeys.Alt) != 0) keys.Add(Keyboard.IsKeyDown(Key.RightAlt) ? 165 : 164);
+            return RishiShortcuts.Chord(keys) == chord;
         }
 
         private void StoreSettings()

@@ -92,38 +92,41 @@ namespace Margin
 
     internal sealed class TapTracker
     {
-        private const int LeftControl = 0xA2, LeftAlt = 0xA4, RightAlt = 0xA5;
         private readonly HashSet<int> held = new HashSet<int>();
-        private int candidate;
+        private string candidate;
         private uint pressedAt;
+        private bool releasing;
 
-        public int Key(int key, bool down, uint time)
+        public string Key(int key, bool down, uint time)
         {
             if (down)
             {
-                if (!held.Add(key)) return 0;
-                bool tapKey = key == LeftControl || key == LeftAlt || key == RightAlt;
-                bool altGrPair = key == RightAlt && held.Count == 2 && held.Contains(LeftControl) && candidate == LeftControl && unchecked(time - pressedAt) < 40;
-                candidate = tapKey && (held.Count == 1 || altGrPair) ? key : 0;
+                if (!held.Add(key)) return null;
+                if (releasing) { candidate = null; return null; }
+                bool altGr = key == 165 && held.Count == 2 && held.Contains(162) && unchecked(time - pressedAt) < 40;
+                candidate = altGr ? "165" : RishiShortcuts.Chord(held);
                 pressedAt = time;
-                return 0;
+                return null;
             }
-            held.Remove(key);
-            if (candidate != key) return 0;
-            candidate = 0;
-            return unchecked(time - pressedAt) <= 700 ? key : 0;
+            if (!held.Remove(key)) return null;
+            releasing = true;
+            if (held.Count != 0) return null;
+            string previous = candidate;
+            candidate = null;
+            releasing = false;
+            return unchecked(time - pressedAt) <= 1500 ? previous : null;
         }
     }
 
     internal sealed class GlobalKeys : IDisposable
     {
         private readonly KeyProc callback;
-        private readonly Action<int> onTap;
+        private readonly Action<string> onTap;
         private readonly TapTracker tracker = new TapTracker();
         private IntPtr hook;
         public bool Active { get { return hook != IntPtr.Zero; } }
 
-        public GlobalKeys(Action<int> onTap)
+        public GlobalKeys(Action<string> onTap)
         {
             this.onTap = onTap;
             callback = OnKey;
@@ -138,8 +141,8 @@ namespace Margin
                 var key = (KeyData)Marshal.PtrToStructure(data, typeof(KeyData));
                 if ((key.Flags & 0x10) == 0 && (kind == 0x100 || kind == 0x104 || kind == 0x101 || kind == 0x105))
                 {
-                    int tap = tracker.Key((int)key.Key, kind == 0x100 || kind == 0x104, key.Time);
-                    if (tap != 0) onTap(tap);
+                    string tap = tracker.Key((int)key.Key, kind == 0x100 || kind == 0x104, key.Time);
+                    if (tap != null) onTap(tap);
                 }
             }
             return CallNextHookEx(hook, code, message, data);
