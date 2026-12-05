@@ -26,6 +26,7 @@ if (!$dest) {
 if (!$dest) { $dest = Join-Path $env:LOCALAPPDATA 'Rishi' }
 $dest = [IO.Path]::GetFullPath($dest)
 $zip = $null
+$stage = $null
 try {
     if ($env:RISHI_WAIT_PID -match '^[1-9][0-9]*$') {
         Wait-Process -Id ([int]$env:RISHI_WAIT_PID) -Timeout 30 -ErrorAction SilentlyContinue
@@ -41,18 +42,66 @@ try {
         $route = 'tags/' + $env:RISHI_RELEASE_TAG
     }
     $release = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/$route" -Headers @{ 'User-Agent' = 'rishi-setup' }
-    $asset = $release.assets | Where-Object name -eq 'Rishi-Windows.zip' | Select-Object -First 1
-    if (!$asset -or $asset.digest -notmatch '^sha256:[0-9a-f]{64}$' -or
-        $asset.browser_download_url -ne "https://github.com/$repo/releases/download/$($release.tag_name)/Rishi-Windows.zip") {
-        throw 'The release has no verified Windows build.'
-    }
-    New-Item -ItemType Directory -Force -Path $dest | Out-Null
     $work = Join-Path $dest '.work'
     New-Item -ItemType Directory -Force -Path $work | Out-Null
-    $zip = Join-Path $work ('rishi-' + [Guid]::NewGuid().ToString('N') + '.zip')
+    function Receive-Asset($name, $path) {
+        $file = $release.assets | Where-Object name -eq $name | Select-Object -First 1
+        if (!$file -or $file.digest -notmatch '^sha256:[0-9a-f]{64}$' -or
+            $file.browser_download_url -ne "https://github.com/$repo/releases/download/$($release.tag_name)/$name") {
+            throw "The release has no verified $name."
+        }
+        Invoke-WebRequest $file.browser_download_url -OutFile $path -UseBasicParsing
+        if ((Get-FileHash -LiteralPath $path).Hash -ne $file.digest.Substring(7)) { throw 'The download failed checksum verification.' }
+    }
+
+    $versionPath = Join-Path $dest 'Windows\version.txt'
+    if ($env:RISHI_WAIT_PID -and (Test-Path -LiteralPath $versionPath -PathType Leaf)) {
+        $base = [IO.File]::ReadAllText($versionPath).Trim()
+        $patch = "Rishi-Patch-Windows-$base.zip"
+        if ($base -match '^v[0-9]+\.[0-9]+\.[0-9]+$' -and ($release.assets.name -contains $patch)) {
+            $stage = Join-Path $work ('patch-' + [Guid]::NewGuid().ToString('N'))
+            $zip = Join-Path $work ('release-' + [Guid]::NewGuid().ToString('N') + '.zip')
+            try {
+                Write-Host "Downloading the small update to $($release.tag_name)..."
+                Receive-Asset $patch $zip
+                Add-Type -AssemblyName System.IO.Compression.FileSystem
+                $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+                try {
+                    $names = @{}
+                    foreach ($entry in $archive.Entries) {
+                        if ($entry.FullName -cnotmatch '^Windows/[a-zA-Z0-9_ .@+(),/-]+$' -or
+                            $entry.FullName -match '(^|/)\.{1,2}(/|$)|[.](/|$)' -or $names.ContainsKey($entry.FullName)) {
+                            throw 'The patch contains an invalid path.'
+                        }
+                        $names[$entry.FullName] = $true
+                    }
+                    if (!$names.ContainsKey('Windows/version.txt')) { throw 'The update version is missing.' }
+                } finally { $archive.Dispose() }
+                New-Item -ItemType Directory -Path $stage | Out-Null
+                $appDir = Join-Path $dest 'Windows'
+                if ((Get-Item -LiteralPath $appDir).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'The Windows app folder is redirected.' }
+                Copy-Item -LiteralPath $appDir -Destination $stage -Recurse
+                Expand-Archive -LiteralPath $zip -DestinationPath $stage -Force
+                $next = Join-Path $stage 'Windows'
+                if ([IO.File]::ReadAllText((Join-Path $next 'version.txt')).Trim() -ne $release.tag_name) { throw 'Wrong patch version.' }
+                $backup = Join-Path $stage 'previous'
+                Move-Item -LiteralPath $appDir -Destination $backup
+                try {
+                    Move-Item -LiteralPath $next -Destination $appDir
+                    Start-Process -FilePath (Join-Path $appDir 'Rishi.exe')
+                    return
+                } catch {
+                    if (!(Test-Path -LiteralPath $appDir)) { Move-Item -LiteralPath $backup -Destination $appDir }
+                    throw
+                }
+            } catch {
+                Write-Host 'The patch could not be applied. Using the full update.'
+            }
+        }
+    }
+    if (!$zip) { $zip = Join-Path $work ('release-' + [Guid]::NewGuid().ToString('N') + '.zip') }
     Write-Host "Downloading Rishi $($release.tag_name)..."
-    Invoke-WebRequest $asset.browser_download_url -OutFile $zip -UseBasicParsing
-    if ((Get-FileHash -LiteralPath $zip).Hash -ne $asset.digest.Substring(7)) { throw 'The download failed checksum verification.' }
+    Receive-Asset 'Rishi-Windows.zip' $zip
     Expand-Archive -LiteralPath $zip -DestinationPath $dest -Force
     Remove-Item -LiteralPath $zip -Force
     $shell = New-Object -ComObject WScript.Shell
@@ -72,4 +121,12 @@ try {
     exit 1
 } finally {
     if ($zip -and (Test-Path -LiteralPath $zip)) { Remove-Item -LiteralPath $zip -Force }
+    if ($stage -and (Test-Path -LiteralPath $stage)) {
+        $resolved = (Resolve-Path -LiteralPath $stage).Path
+        $workPath = (Resolve-Path -LiteralPath $work).Path
+        if ((Split-Path -Parent $resolved) -eq $workPath -and (Split-Path -Leaf $resolved) -match '^patch-[a-f0-9]{32}$' -and
+            !((Get-Item -LiteralPath $resolved).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            Remove-Item -LiteralPath $resolved -Recurse -Force
+        }
+    }
 }

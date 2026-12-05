@@ -1,8 +1,21 @@
 const { randomUUID } = require('node:crypto');
 
+function lastSessionNumber(book) {
+  return book.sessions.reduce((best, item) => Math.max(best, Number(/^Session (\d+)$/.exec(item.name)?.[1] || 0)), book.lastNumber || 0);
+}
+
 function newSession(book) {
-  const session = { id: randomUUID(), name: 'Session ' + (book.sessions.length + 1), questions: [] };
-  return { activeId: session.id, sessions: [...book.sessions, session] };
+  const lastNumber = lastSessionNumber(book);
+  const session = { id: randomUUID(), name: 'Session ' + (lastNumber + 1), questions: [] };
+  return { ...book, activeId: session.id, lastNumber: lastNumber + 1, sessions: [...book.sessions, session] };
+}
+
+function deleteSession(book, id) {
+  if (!book.sessions.some(session => session.id === id)) return book;
+  const sessions = book.sessions.filter(session => session.id !== id);
+  const next = { ...book, sessions, lastNumber: lastSessionNumber(book), deletedIds: [...(book.deletedIds || []), id] };
+  if (!sessions.length) return newSession(next);
+  return { ...next, activeId: id === book.activeId ? sessions.at(-1).id : book.activeId };
 }
 
 function compactQuestion(text) {
@@ -37,4 +50,4 @@ function sessionContext(session, question, answers, includeAnswers) {
   return { questions, excerpts };
 }
 
-module.exports = { newSession, rememberQuestion, sessionContext };
+module.exports = { newSession, deleteSession, rememberQuestion, sessionContext };

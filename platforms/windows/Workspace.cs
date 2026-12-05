@@ -491,6 +491,25 @@ namespace Margin
             });
             create.Margin = new Thickness(0, 0, 15, 6);
             toolbar.Children.Add(create);
+            if (!showEarlierAnswers)
+            {
+                var removeSession = View.Button("Delete session", () =>
+                {
+                    if (desktop.Busy || desktop.Listening)
+                    {
+                        MessageBox.Show(this, "Finish your current question before deleting a session.", "Delete session");
+                        return;
+                    }
+                    QuestionSession session = library.ActiveSession;
+                    if (MessageBox.Show(this, "Delete " + session.Name + " and its saved questions and answers?", "Delete session",
+                        MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
+                    if (desktop.Busy || desktop.Listening) return;
+                    try { library.DeleteSession(session.Id); selectedAnswer = null; Navigate("Answers"); }
+                    catch (Exception error) { MessageBox.Show(this, error.Message, "Could not delete session"); }
+                }, "Quiet");
+                removeSession.Margin = new Thickness(0, 0, 15, 6);
+                toolbar.Children.Add(removeSession);
+            }
             var include = Option("Include past answers in context", library.Preferences.IncludeAnswersInContext, enabled =>
             {
                 library.Preferences.IncludeAnswersInContext = enabled;

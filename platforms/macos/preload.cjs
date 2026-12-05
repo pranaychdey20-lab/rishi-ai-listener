@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('margin', {
   samples: samples => ipcRenderer.send('samples', samples),
   toggle: () => ipcRenderer.send('toggle'),
   close: () => ipcRenderer.send('hide'),
+  deleteSession: id => ipcRenderer.invoke('delete-session', id),
   newSession: () => ipcRenderer.invoke('new-session'),
   selectSession: id => ipcRenderer.invoke('select-session', id),
   history: () => ipcRenderer.send('open-history'),

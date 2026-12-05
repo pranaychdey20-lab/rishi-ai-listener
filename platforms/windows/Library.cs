@@ -163,7 +163,12 @@ namespace Margin
             if (Preferences.TranscriptionEngine != "ONNX") Preferences.TranscriptionEngine = "Whisper";
             if (Preferences.SherpaModel != "Parakeet") Preferences.SherpaModel = "Nemotron";
             Notes = ReadAll<Note>("notes").OrderBy(n => n.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
-            Answers = ReadAll<Answer>("answers").OrderByDescending(a => a.Created).ToList();
+            Answers = ReadAll<Answer>("answers").OrderByDescending(answer => answer.Created).ToList();
+            foreach (Answer answer in Answers.Where(answer => sessionBook.DeletedIds.Contains(answer.SessionId)).ToArray())
+            {
+                Answers.Remove(answer);
+                DeleteSessionAnswerFile(answer);
+            }
             foreach (string path in Directory.GetFiles(Scratch))
             {
                 try { if (File.GetLastWriteTimeUtc(path) < DateTime.UtcNow.AddDays(-1)) File.Delete(path); }

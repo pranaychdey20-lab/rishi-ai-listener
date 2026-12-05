@@ -9,7 +9,7 @@ const { pathToFileURL } = require('node:url');
 const { createHash, randomUUID } = require('node:crypto');
 const { answer, executable } = require('./providers.cjs');
 const apiProvider = require('./api.cjs');
-const { newSession, rememberQuestion, sessionContext } = require('./question-sessions.cjs');
+const { newSession, deleteSession, rememberQuestion, sessionContext } = require('./question-sessions.cjs');
 
 const bundleDir = path.resolve(process.execPath, '../../..');
 const outputDir = path.dirname(bundleDir);
@@ -43,6 +43,8 @@ let sessionsSaved = Boolean(sessionBook?.sessions?.length);
 if (!sessionBook?.sessions?.length) sessionBook = newSession({ sessions: [] });
 if (!sessionBook.sessions.some(item => item.id === sessionBook.activeId)) sessionBook.activeId = sessionBook.sessions[0].id;
 let savingSessions = Promise.resolve();
+let deletingSession = false;
+answers = answers.filter(item => !sessionBook.deletedIds?.includes(item.sessionId));
 let workspace, listener, transcript, sticky, tray, recording, task, quitting = false, rendererReady = false;
 let dismissed = false, savingPreferences = Promise.resolve();
 let lastError = '';
@@ -76,12 +78,12 @@ async function checkUpdate() {
 async function applyUpdate(tag) {
   const update = pendingUpdate;
   if (!update || tag !== update.tag) throw new Error('Check for updates again.');
-  if (recording || task) throw new Error('Finish the current question before updating.');
+  if (recording || task || deletingSession) throw new Error('Finish your current work before updating.');
   const response = await net.fetch(update.url, { signal: AbortSignal.timeout(25000) });
   if (!response.ok) throw new Error('Could not download the macOS installer.');
   const data = Buffer.from(await response.arrayBuffer());
   if (createHash('sha256').update(data).digest('hex') !== update.digest) throw new Error('The installer did not pass verification.');
-  if (recording || task) throw new Error('Finish the current question before updating.');
+  if (recording || task || deletingSession) throw new Error('Finish your current work before updating.');
   const dir = path.join(outputDir, '.work');
   fs.mkdirSync(dir, { recursive: true });
   const script = path.join(dir, 'update-' + tag + '.command');
@@ -272,7 +274,7 @@ function contextFor(question) {
     .map(part => part.name + '\n' + part.text).join('\n\n');
 }
 async function ask(source, prepare) {
-  if (task || recording) return;
+  if (task || recording || deletingSession) return;
   const controller = new AbortController();
   const signal = controller.signal;
   const timeout = setTimeout(() => controller.abort(new Error('The request timed out.')), 300000);
@@ -476,6 +478,17 @@ app.whenReady().then(async () => {
     await save('notes.json', next);
     notes = next;
     return state().notes;
+  });
+  handle('delete-session', async id => {
+    if (task || recording || deletingSession) throw new Error('Finish the current question before deleting a session.');
+    deletingSession = true;
+    try {
+      const selection = await updateSessions(book => deleteSession(book, id));
+      answers = answers.filter(item => item.sessionId !== id);
+      await save('answers.json', answers);
+      send(workspace, { type: 'history', answers });
+      return { ...selection, answers };
+    } finally { deletingSession = false; }
   });
   handle('new-session', () => updateSessions(newSession));
   handle('select-session', id => updateSessions(book => {

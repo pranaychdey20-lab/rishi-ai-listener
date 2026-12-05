@@ -1,6 +1,10 @@
 name: Publish verified installers
 
 on:
+  workflow_run:
+    workflows: [Build release installers]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       build_run:
@@ -17,33 +21,43 @@ permissions:
   contents: write
 
 concurrency:
-  group: publish-installers-${{ inputs.version }}
+  group: publish-installers
   cancel-in-progress: false
 
 jobs:
   release:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      BUILD_RUN: ${{ inputs.build_run }}
-      VERSION: ${{ inputs.version }}
+      BUILD_RUN: ${{ inputs.build_run || github.event.workflow_run.id }}
+      REQUESTED_VERSION: ${{ inputs.version }}
     steps:
       - name: Verify the build run
         id: build
         run: |
           [[ "$BUILD_RUN" =~ ^[0-9]+$ ]]
-          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           run="$(gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN")"
           sha="$(jq -er --arg repo "$GH_REPO" '
             select(.conclusion == "success" and .path == ".github/workflows/build-installers.yml"
               and .head_branch == "main" and .head_repository.full_name == $repo)
             | .head_sha' <<< "$run")"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.build.outputs.sha }}
+          persist-credentials: false
+      - name: Read the checked-in version
+        run: |
+          version="$(tr -d '\r\n' < VERSION)"
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ -z "$REQUESTED_VERSION" || "$version" == "$REQUESTED_VERSION" ]]
+          echo "VERSION=$version" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
-          run-id: ${{ inputs.build_run }}
+          run-id: ${{ env.BUILD_RUN }}
           github-token: ${{ github.token }}
           path: files
           merge-multiple: true
@@ -81,6 +95,30 @@ jobs:
                       assert archive.getinfo(script).external_attr >> 16 & 0o100
                   assert not any("/credentials/" in name.lower() or name.startswith("Rishi data/") for name in archive.namelist())
           PY
+      - name: Create patches from the previous public release
+        run: |
+          previous="$(gh api "repos/$GH_REPO/releases/latest" 2>/dev/null || true)"
+          if [[ -z "$previous" ]]; then exit 0; fi
+          from="$(jq -er .tag_name <<< "$previous")"
+          python - "$from" "$VERSION" <<'PY'
+          import re
+          import sys
+          def version(text):
+              if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", text):
+                  raise ValueError(text)
+              return tuple(map(int, text[1:].split(".")))
+          assert version(sys.argv[1]) < version(sys.argv[2]), "Increase VERSION before publishing."
+          PY
+          mkdir -p previous
+          for platform in Windows Apple-Silicon Intel; do
+            asset="Rishi-$platform.zip"
+            expected="$(jq -r --arg name "$asset" '.assets[] | select(.name == $name) | .digest // ""' <<< "$previous")"
+            if [[ ! "$expected" =~ ^sha256:[0-9a-f]{64}$ ]]; then continue; fi
+            if gh release download "$from" --pattern "$asset" --dir previous &&
+               printf '%s  %s\n' "$(printf '%s' "$expected" | cut -c8-)" "previous/$asset" | sha256sum --check; then
+              python installers/make_patch.py "$platform" "$from" "$VERSION" "previous/$asset" "files/$asset" "files/Rishi-Patch-$platform-$from.zip"
+            fi
+          done
       - name: Publish after GitHub confirms the uploaded checksums
         env:
           BUILD_SHA: ${{ steps.build.outputs.sha }}
@@ -88,13 +126,15 @@ jobs:
           cat > release-notes.md <<EOF
           Built on [GitHub Actions](https://github.com/$GH_REPO/actions/runs/$BUILD_RUN) from source commit $BUILD_SHA.
 
-          - Windows: use Rishi-Setup-Windows.cmd for a fresh install, Rishi-Windows.zip for a portable setup, or Rishi.exe for an existing installation.
+          - Fresh installs: use the Windows or macOS setup file, or the full portable ZIP for your system.
+          - Existing installs: use Settings → Check for updates. Rishi uses a smaller patch when one matches your installed version.
           - macOS: choose the Apple silicon or Intel ZIP and run Install Rishi.command. Rishi-Setup-Mac.command can select the archive for you.
           EOF
+          asset_count="$(find files -maxdepth 1 -type f | wc -l | tr -d ' ')"
           complete_draft() {
-            gh api "repos/$GH_REPO/releases?per_page=100" | jq -er --arg v "$VERSION" --arg sha "$BUILD_SHA" '
+            gh api "repos/$GH_REPO/releases?per_page=100" | jq -er --arg v "$VERSION" --arg sha "$BUILD_SHA" --argjson total "$asset_count" '
               [.[] | select(.tag_name == $v and .draft and .target_commitish == $sha
-                and (.assets | length) == 6 and all(.assets[]; .state == "uploaded" and .digest != null))]
+                and (.assets | length) == $total and all(.assets[]; .state == "uploaded" and .digest != null))]
               | if length == 1 then .[0] else empty end'
           }
           if ! draft="$(complete_draft)"; then

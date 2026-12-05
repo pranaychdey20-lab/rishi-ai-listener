@@ -17,6 +17,8 @@ namespace Margin
     {
         public string ActiveId { get; set; }
         public List<QuestionSession> Sessions { get; set; }
+        public List<string> DeletedIds { get; set; }
+        public int LastNumber { get; set; }
     }
 
     internal sealed partial class Library
@@ -34,15 +36,16 @@ namespace Margin
                 var first = new QuestionSession { Id = Guid.NewGuid().ToString("N"), Name = "Session 1", Questions = new List<string>() };
                 SaveSessionBook(first.Id, new List<QuestionSession> { first });
             }
+            if (sessionBook.DeletedIds == null) sessionBook.DeletedIds = new List<string>();
             if (!sessionBook.Sessions.Any(s => s.Id == sessionBook.ActiveId))
                 sessionBook.ActiveId = sessionBook.Sessions[0].Id;
         }
 
         public void NewSession()
         {
-            var session = new QuestionSession { Id = Guid.NewGuid().ToString("N"), Name = "Session " + (sessionBook.Sessions.Count + 1),
-                Questions = new List<string>() };
-            SaveSessionBook(session.Id, sessionBook.Sessions.Concat(new[] { session }).ToList());
+            int number = NextSessionNumber();
+            var session = FreshSession(number);
+            SaveSessionBook(session.Id, sessionBook.Sessions.Concat(new[] { session }).ToList(), number: number);
         }
 
         public void SelectSession(string id)
@@ -50,19 +53,64 @@ namespace Margin
             if (sessionBook.ActiveId != id && sessionBook.Sessions.Any(s => s.Id == id)) SaveSessionBook(id, sessionBook.Sessions);
         }
 
+        private int NextSessionNumber()
+        {
+            return sessionBook.Sessions.Select(session =>
+            {
+                int number;
+                return session.Name != null && session.Name.StartsWith("Session ") &&
+                    int.TryParse(session.Name.Substring(8), out number) ? number : 0;
+            }).Concat(new[] { sessionBook.LastNumber }).Max() + 1;
+        }
+
+        private static QuestionSession FreshSession(int number)
+        {
+            return new QuestionSession { Id = Guid.NewGuid().ToString("N"), Name = "Session " + number, Questions = new List<string>() };
+        }
+
+        public void DeleteSession(string id)
+        {
+            if (!sessionBook.Sessions.Any(session => session.Id == id)) return;
+            int number = NextSessionNumber();
+            var remaining = sessionBook.Sessions.Where(session => session.Id != id).ToList();
+            bool wasLast = remaining.Count == 0;
+            if (wasLast) remaining.Add(FreshSession(number));
+            string active = id == sessionBook.ActiveId ? remaining.Last().Id : sessionBook.ActiveId;
+            SaveSessionBook(active, remaining, sessionBook.DeletedIds.Concat(new[] { id }).ToList(),
+                wasLast ? number : number - 1);
+            foreach (Answer answer in Answers.Where(answer => answer.SessionId == id).ToArray())
+            {
+                Answers.Remove(answer);
+                DeleteSessionAnswerFile(answer);
+            }
+        }
+
+        private void DeleteSessionAnswerFile(Answer answer)
+        {
+            Guid parsedId;
+            if (!Guid.TryParseExact(answer.Id, "N", out parsedId)) return;
+            try { File.Delete(Path.Combine(Root, "answers", answer.Id + ".json")); }
+            catch (IOException error) { System.Diagnostics.Trace.WriteLine(error.Message); }
+            catch (UnauthorizedAccessException error) { System.Diagnostics.Trace.WriteLine(error.Message); }
+        }
+
         public void RememberQuestion(QuestionSession session, string question)
         {
             if (string.IsNullOrWhiteSpace(question)) return;
             question = CompactQuestion(question);
-            var questions = session.Questions ?? new List<string>();
+            var current = sessionBook.Sessions.FirstOrDefault(item => item.Id == session.Id);
+            if (current == null) return;
+            var questions = current.Questions ?? new List<string>();
             if (questions.LastOrDefault() == question) return;
             var next = new QuestionSession { Id = session.Id, Name = session.Name, Questions = questions.Concat(new[] { question }).ToList() };
             SaveSessionBook(sessionBook.ActiveId, sessionBook.Sessions.Select(s => s.Id == next.Id ? next : s).ToList());
         }
 
-        private void SaveSessionBook(string id, List<QuestionSession> sessions)
+        private void SaveSessionBook(string id, List<QuestionSession> sessions, List<string> deleted = null, int? number = null)
         {
-            var next = new QuestionSessionBook { ActiveId = id, Sessions = sessions };
+            var next = new QuestionSessionBook { ActiveId = id, Sessions = sessions,
+                DeletedIds = deleted ?? (sessionBook == null ? new List<string>() : sessionBook.DeletedIds),
+                LastNumber = number ?? (sessionBook == null ? 1 : sessionBook.LastNumber) };
             Write(SessionPath, next);
             sessionBook = next;
         }

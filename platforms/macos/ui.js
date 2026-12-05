@@ -110,6 +110,7 @@ function showHistory(answers) {
   if (earlier.length) choices.push(new Option('Earlier answers', ''));
   picker.replaceChildren(...choices);
   picker.value = state.viewedSession;
+  $('#delete-session').hidden = state.viewedSession === '';
   const visible = state.viewedSession === '' ? earlier : answers.filter(item => item.sessionId === state.viewedSession);
   state.selected = visible.find(item => item.id === state.selected?.id) || visible[0];
   $('#history-detail').hidden = !state.selected;
@@ -126,17 +127,18 @@ function showHistory(answers) {
   else list.textContent = 'Completed answers in this session will appear here.';
 }
 
-function showSessions({ activeId, sessions }) {
+function showSessions({ activeId, sessions, answers }) {
+  if (answers) state.answers = answers;
   Object.assign(state, { activeId, sessions, viewedSession: activeId });
   showHistory(state.answers);
 }
 
 async function changeSession(operation) {
-  const picker = $('#answer-session'), create = $('#new-session');
-  picker.disabled = create.disabled = true;
+  const picker = $('#answer-session'), create = $('#new-session'), remove = $('#delete-session');
+  picker.disabled = create.disabled = remove.disabled = true;
   try { showSessions(await operation); }
   catch (error) { report(error.message); showHistory(state.answers); }
-  finally { picker.disabled = create.disabled = false; }
+  finally { picker.disabled = create.disabled = remove.disabled = false; }
 }
 
 let capture, switching = false;
@@ -294,6 +296,11 @@ api.state().then(initial => {
     else { state.viewedSession = ''; showHistory(state.answers); }
   };
   $('#new-session').onclick = () => changeSession(api.newSession());
+  $('#delete-session').onclick = () => {
+    const item = state.sessions.find(session => session.id === state.viewedSession);
+    if (item && window.confirm('Delete ' + item.name + ' and its saved questions and answers?'))
+      changeSession(api.deleteSession(item.id));
+  };
   for (const node of $$('[data-page]')) node.onclick = () => { report(''); navigate(node.dataset.page); };
   for (const node of $$('[data-setting]')) node.onchange = () => save({
     [node.dataset.setting]: node.type === 'checkbox' ? node.checked : node.value

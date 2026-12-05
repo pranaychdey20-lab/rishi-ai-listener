@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -76,6 +77,15 @@ namespace Margin
                 "A new session saw the previous session's questions.");
             history.SelectSession(first.Id);
             Require(new Library(sessionFixture).ActiveSession.Questions.Count == 1, "Session questions did not survive reload.");
+            var another = history.Sessions.Single(session => session.Id != first.Id);
+            history.DeleteSession(first.Id);
+            var afterDelete = new Library(sessionFixture);
+            Require(afterDelete.ActiveSession.Id == another.Id && afterDelete.Answers.Count == 0 &&
+                !File.Exists(Path.Combine(sessionFixture, "answers", prior.Id + ".json")),
+                "Deleting the active session failed to remove its history or select the remaining session.");
+            afterDelete.DeleteSession(another.Id);
+            Require(new Library(sessionFixture).Sessions.Length == 1 && afterDelete.ActiveSession.Questions.Count == 0,
+                "Deleting the final session must create a fresh session.");
             Require(File.ReadAllText(Path.Combine(sessionFixture, "question-sessions.json")).IndexOf("\"Body\"") < 0,
                 "An answer field was saved in the session context.");
             var area = Forms.Screen.FromPoint(Forms.Cursor.Position).WorkingArea;

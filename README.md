@@ -35,7 +35,7 @@ Powered by existing large language models through API and CLI integrations, Rish
 - **Live transcript** with Sherpa-ONNX Nemotron, and **accurate transcription** with Whisper Large v3 Turbo (CUDA on NVIDIA, Metal on Apple silicon).
 - **Parakeet TDT 0.6B** (Windows, optional): English transcription on any graphics card through ONNX Runtime DirectML, about 55-68x real time on an RTX 5060 and more accurate than Whisper on an Indian-accented lecture test (2.0% vs 2.8% word errors).
 - **Voice models in Settings** (Windows): pick the engine (Whisper, or ONNX models: Nemotron for live text through Sherpa-ONNX, or Parakeet through ONNX Runtime), see each model's speed and size, install it, or delete it from the computer completely. Models that are not installed stay grey. With Parakeet, **Show live words while listening** (on by default) re-reads the last seconds every 1.5 s, so the words appear as you speak, like Nemotron; the whole question is read once more when you stop.
-- **Sessions in Answers.** Pick a session or start a new one. Rishi uses recent and relevant questions from that session to understand follow-ups. Turn on **Include past answers in context** to send short excerpts from recent answers too.
+- **Sessions in Answers.** Pick a session, start a new one, or delete a session and its saved questions and answers. Rishi uses recent and relevant questions from that session to understand follow-ups. Turn on **Include past answers in context** to send short excerpts from recent answers too.
 - Minimalistic, distraction-free interface with a floating listener.
 
 ## 🧠 How it works
@@ -55,7 +55,7 @@ Download the one-file installer for your system from the [latest release](https:
 
 The installer fetches the **latest build** and sets up PDF import, Codex, Claude Code, Whisper, and Nemotron during installation. Windows users can add the optional Parakeet model in Settings. Each download stays with the app and is verified before use.
 
-**Already using Rishi?** Open **Settings → Check for updates**. Rishi updates the current folder and reopens when setup finishes. It keeps your notes, answers, settings, saved keys, and downloaded models. If your version predates the update button, quit Rishi and run the latest installer once. For a portable copy without an installer shortcut, pass its existing folder as the first argument to the Windows or macOS installer.
+**Already using Rishi?** Open **Settings → Check for updates**. Rishi updates the current folder and reopens when setup finishes. It keeps your notes, answers, settings, saved keys, and downloaded models. When a patch matches the installed version, Rishi downloads just the changed app files. The same release always includes a full installer for a new installation or an older copy. If your version predates the update button, quit Rishi and run the latest installer once. For a portable copy without an installer shortcut, pass its existing folder as the first argument to the Windows or macOS installer.
 
 - **Windows:** double-click the `.cmd`. Rishi installs to `%LOCALAPPDATA%\Rishi` with Start menu and Desktop shortcuts.
 - **macOS:** in Terminal run `chmod +x ~/Downloads/Rishi-Setup-Mac.command && ~/Downloads/Rishi-Setup-Mac.command`. Rishi installs to `~/Applications/Rishi`.
@@ -93,3 +93,7 @@ Speech transcription happens on your device. The provider you choose receives on
 - [ ] Desktop automation
 
 Rishi currently focuses on voice-based assistance. Computer control and local model support are planned for future development.
+
+### Release check-ins
+
+Commit a higher vMAJOR.MINOR.PATCH in VERSION and push it to main. GitHub builds and verifies the installers, then publishes the release. For each platform it includes a patch from the previous release when the change can be applied safely and the patch is smaller. Other check-ins do not publish an app update.
