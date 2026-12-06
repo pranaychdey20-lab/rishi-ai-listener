@@ -17,6 +17,8 @@ namespace Margin
     internal static class ApiProvider
     {
         private static readonly HttpClient client;
+        private static readonly ConcurrentDictionary<string, byte> UnsupportedImages = new ConcurrentDictionary<string, byte>();
+        private static readonly ConcurrentDictionary<string, byte> UnsupportedUsage = new ConcurrentDictionary<string, byte>();
         private static readonly ConcurrentDictionary<string, byte> UnsupportedEfforts = new ConcurrentDictionary<string, byte>();
 
         static ApiProvider()
@@ -78,6 +80,11 @@ namespace Margin
             return Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "data", "credentials", name + ".bin"));
         }
 
+        internal static bool HasSavedKey(string provider, Uri endpoint, string accountId = null)
+        {
+            return File.Exists(Credential(provider, endpoint, accountId));
+        }
+
         public static void SaveKey(string provider, string key, Uri endpoint = null, string accountId = null)
         {
             string file = Credential(provider, endpoint, accountId);
@@ -120,19 +127,61 @@ namespace Margin
             return rejection != null && rejection.Limited;
         }
 
+        internal static bool RejectsAccountAuthentication(Exception error)
+        {
+            var rejected = error as Rejected;
+            return rejected != null && rejected.AuthenticationFailed;
+        }
+
+        internal static bool IsInvalidModelTest(Exception error, bool vision)
+        {
+            var rejected = error as Rejected;
+            return rejected != null && !rejected.Limited && (vision
+                ? rejected.RetryWithoutImages
+                : (int)rejected.Status == 400 || (int)rejected.Status == 403 || (int)rejected.Status == 404 || (int)rejected.Status == 422);
+        }
+
+        internal static bool IsTemporaryFailure(Exception error)
+        {
+            var rejected = error as Rejected;
+            return rejected != null && ((int)rejected.Status == 502 || (int)rejected.Status == 503 || (int)rejected.Status == 504);
+        }
+
+        private static string RejectionMessage(string provider, HttpStatusCode status)
+        {
+            int code = (int)status;
+            if (code == 429) return provider + " rate-limited this model (HTTP 429).";
+            if (code == 502 || code == 503 || code == 504)
+                return provider + " is temporarily unavailable (HTTP " + code + "). Try again shortly.";
+            return provider + " returned HTTP " + code + ". Check the endpoint, key and model access.";
+        }
+
         private sealed class Rejected : InvalidOperationException
         {
-            public readonly bool RetryReasoning, RetryStreaming, Limited;
-            public Rejected(string provider, HttpStatusCode status, string details)
-                : base(provider + " returned HTTP " + (int)status + ". Check the endpoint, key and model access.")
+            public readonly HttpStatusCode Status;
+            public readonly TimeSpan? RetryAfter;
+            public readonly bool AuthenticationFailed;
+            public readonly bool RetryReasoning, RetryStreaming, RetryUsage, RetryWithoutImages, Limited;
+            public Rejected(string provider, HttpStatusCode status, string details, TimeSpan? retryAfter = null)
+                : base(RejectionMessage(provider, status))
             {
+                Status = status;
+                RetryAfter = retryAfter;
+                AuthenticationFailed = status == HttpStatusCode.Unauthorized ||
+                    details.IndexOf("API_KEY_INVALID", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    details.IndexOf("API_KEY_SERVICE_BLOCKED", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    details.IndexOf("API_KEY_HTTP_REFERRER_BLOCKED", StringComparison.OrdinalIgnoreCase) >= 0;
                 Limited = (int)status == 429 || (int)status == 402 ||
                     details.IndexOf("insufficient_quota", StringComparison.OrdinalIgnoreCase) >= 0;
                 if ((int)status != 400 && (int)status != 422) return;
                 string error = details.ToLowerInvariant();
                 RetryReasoning = error.Contains("reasoning") || error.Contains("effort") ||
                     error.Contains("thinking") || error.Contains("budget_tokens") || error.Contains("output_config");
-                RetryStreaming = error.Contains("stream");
+                RetryUsage = error.Contains("stream_options") || error.Contains("include_usage");
+                RetryStreaming = error.Contains("stream") && !RetryUsage;
+                RetryWithoutImages = (error.Contains("image") || error.Contains("vision") || error.Contains("multimodal")) &&
+                    (error.Contains("not support") || error.Contains("unsupported") || error.Contains("only text") ||
+                    error.Contains("text-only") || error.Contains("invalid content type") || error.Contains("invalid value"));
             }
         }
 
@@ -159,7 +208,10 @@ namespace Margin
                 using (token.Register(response.Dispose))
                 {
                     string error = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                    throw new Rejected(provider, response.StatusCode, error);
+                    var retry = response.Headers.RetryAfter;
+                    TimeSpan? wait = retry == null ? null : retry.Delta;
+                    if (retry != null && retry.Date.HasValue) wait = retry.Date.Value - DateTimeOffset.UtcNow;
+                    throw new Rejected(provider, response.StatusCode, error, wait);
                 }
             }
         }
@@ -206,8 +258,48 @@ namespace Margin
                 (id.Length > 1 && id[0] == 'o' && char.IsDigit(id[1]))) &&
                 !new[] { "audio", "realtime", "transcribe", "tts", "image", "moderation", "instruct" }.Any(id.Contains);
         }
+        internal static bool CanTryReferenceImages(Settings settings)
+        {
+            if (!IsApi(settings.Provider)) return true;
+            if (string.IsNullOrWhiteSpace(settings.Model)) return false;
+            var connection = settings.Connection(settings.Provider);
+            try
+            {
+                var endpoint = Endpoint(settings.Provider, connection == null ? null : connection.Endpoint);
+                return !UnsupportedImages.ContainsKey(ReferenceImageKey(settings, endpoint));
+            }
+            catch (InvalidOperationException) { return false; }
+        }
+
+        internal static TimeSpan? ModelTestRetry(Exception error)
+        {
+            var rejected = error as Rejected;
+            if (rejected == null || rejected.Status != (HttpStatusCode)429) return null;
+            var delay = rejected.RetryAfter ?? TimeSpan.FromSeconds(2);
+            return delay > TimeSpan.FromSeconds(8) ? (TimeSpan?)null :
+                delay < TimeSpan.FromMilliseconds(500) ? TimeSpan.FromMilliseconds(500) : delay;
+        }
+
+        internal static bool IsGoogleGemini(Settings settings)
+        {
+            var connection = settings.Connection(settings.Provider);
+            Uri endpoint;
+            return settings.Provider == "OpenAI-compatible API" && connection != null && !connection.Responses &&
+                Uri.TryCreate(connection.Endpoint, UriKind.Absolute, out endpoint) &&
+                endpoint.Scheme == Uri.UriSchemeHttps && endpoint.Host.Equals("generativelanguage.googleapis.com", StringComparison.OrdinalIgnoreCase) &&
+                endpoint.AbsolutePath.TrimEnd('/').Equals("/v1beta/openai", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string ReferenceImageKey(Settings settings, Uri endpoint)
+        {
+            var connection = settings.Connection(settings.Provider);
+            bool responses = settings.Provider == "OpenAI API" ||
+                (settings.Provider == "OpenAI-compatible API" && connection.Responses);
+            return endpoint.AbsoluteUri + "|" + settings.Provider + "|" + responses + "|" + settings.Model;
+        }
+
         public static async Task<string> Answer(Settings settings, string instructions, string prompt, string screenshot,
-            Action<string> update, CancellationToken token)
+            Action<string> update, CancellationToken token, DocumentImage[] references = null)
         {
             if (string.IsNullOrWhiteSpace(settings.Model)) throw new InvalidOperationException("Choose an API model in Settings.");
             string provider = settings.Provider;
@@ -218,19 +310,32 @@ namespace Margin
             string key = ReadKey(provider, endpoint, account == null ? null : account.Id);
             bool claude = Claude(provider);
             bool responses = provider == "OpenAI API" || (provider == "OpenAI-compatible API" && connection.Responses);
-            var blocks = new List<object> { new { type = responses ? "input_text" : "text", text = prompt } };
-            if (screenshot != null)
+            string imageKey = ReferenceImageKey(settings, endpoint);
+            if (UnsupportedImages.ContainsKey(imageKey)) references = null;
+            Func<DocumentImage[], object> userMessage = images =>
             {
-                string media = Path.GetExtension(screenshot).Equals(".png", StringComparison.OrdinalIgnoreCase) ? "image/png" : "image/jpeg";
-                string data = Convert.ToBase64String(File.ReadAllBytes(screenshot));
-                string url = "data:" + media + ";base64," + data;
-                if (claude) blocks.Add(new { type = "image", source = new { type = "base64", media_type = media, data } });
-                else if (responses) blocks.Add(new { type = "input_image", image_url = url });
-                else blocks.Add(new { type = "image_url", image_url = new { url } });
-            }
+                var text = prompt + Providers.ImageReferences(images);
+                if (screenshot == null && images == null && !claude && !responses)
+                    return new { role = "user", content = text };
+                var blocks = new List<object> { new { type = responses ? "input_text" : "text", text } };
+                foreach (var path in Providers.ImagePaths(screenshot, images))
+                {
+                    string media = Providers.ImageMedia(path);
+                    string data = Convert.ToBase64String(File.ReadAllBytes(path));
+                    if (claude) blocks.Add(new { type = "image", source = new { type = "base64", media_type = media, data } });
+                    else if (responses) blocks.Add(new { type = "input_image", image_url = "data:" + media + ";base64," + data });
+                    else blocks.Add(new { type = "image_url", image_url = new { url = "data:" + media + ";base64," + data } });
+                }
+                return new { role = "user", content = blocks };
+            };
 
-            var payload = new Dictionary<string, object> { { "model", settings.Model }, { "stream", true } };
-            var user = new { role = "user", content = (object)(screenshot == null && !claude && !responses ? (object)prompt : blocks) };
+            bool gemini = IsGoogleGemini(settings);
+            string modelId = gemini && settings.Model.StartsWith("models/", StringComparison.Ordinal)
+                ? settings.Model.Substring("models/".Length) : settings.Model;
+            var payload = new Dictionary<string, object> { { "model", modelId }, { "stream", !settings.BufferedModelProbe } };
+            if (!claude && !responses && settings.Measurement != null && settings.Measurement.Benchmark && !settings.BufferedModelProbe && !UnsupportedUsage.ContainsKey(imageKey))
+                payload["stream_options"] = new { include_usage = true };
+            var user = userMessage(references);
             if (claude)
             {
                 payload["max_tokens"] = 4096;
@@ -278,7 +383,7 @@ namespace Margin
                 {
                     using (var response = await Send(provider, endpoint, bearer, key, route, payload, token).ConfigureAwait(false))
                     using (token.Register(response.Dispose))
-                        return await ReadAnswer(response, update, token).ConfigureAwait(false);
+                        return await ReadAnswer(response, update, token, settings.Measurement).ConfigureAwait(false);
                 }
                 catch (Rejected error)
                 {
@@ -286,9 +391,24 @@ namespace Margin
                     bool changed = error.RetryReasoning && (payload.Remove("thinking") | payload.Remove("output_config") |
                         payload.Remove("reasoning") | payload.Remove("reasoning_effort"));
                     if (changed) UnsupportedEfforts.TryAdd(effortKey, 0);
+                    if (error.RetryUsage && payload.Remove("stream_options"))
+                    {
+                        UnsupportedUsage.TryAdd(imageKey, 0);
+                        changed = true;
+                    }
+                    if (references != null && error.RetryWithoutImages)
+                    {
+                        references = null;
+                        if (screenshot == null) UnsupportedImages.TryAdd(imageKey, 0);
+                        payload[responses ? "input" : "messages"] = claude || responses
+                            ? new[] { userMessage(null) }
+                            : new[] { new { role = "system", content = instructions }, userMessage(null) };
+                        changed = true;
+                    }
                     if (!claude && !responses && error.RetryStreaming && object.Equals(payload["stream"], true))
                     {
                         payload["stream"] = false;
+                        payload.Remove("stream_options");
                         changed = true;
                     }
                     if (!changed) throw;
@@ -296,7 +416,7 @@ namespace Margin
             }
         }
 
-        internal static async Task<string> ReadAnswer(HttpResponseMessage response, Action<string> update, CancellationToken token)
+        internal static async Task<string> ReadAnswer(HttpResponseMessage response, Action<string> update, CancellationToken token, ReplyMeasurement measurement = null)
         {
             var json = Json();
             var contentType = response.Content.Headers.ContentType;
@@ -342,11 +462,28 @@ namespace Margin
                                 throw new Rejected("The provider", (HttpStatusCode)429, code);
                             throw new InvalidOperationException("The provider ended the answer stream with an error.");
                         }
+                        var chatDelta = Field(Objects(Field(evt, "choices")).FirstOrDefault(), "delta");
+                        var contentDelta = Field(evt, "delta");
+                        if (measurement != null)
+                        {
+                            if (type.IndexOf("reasoning", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                StringField(contentDelta, "type") == "thinking_delta" ||
+                                StringField(chatDelta, "reasoning_content").Length > 0 || StringField(chatDelta, "reasoning").Length > 0)
+                                measurement.Reasoning();
+                            var usage = Field(evt, "usage") ?? Field(Field(evt, "response"), "usage");
+                            if (usage != null)
+                            {
+                                var details = Field(usage, "output_tokens_details") ?? Field(usage, "completion_tokens_details");
+                                measurement.OutputUsage(TokenCount(usage, "output_tokens") ?? TokenCount(usage, "completion_tokens"),
+                                    TokenCount(details, "reasoning_tokens"));
+                            }
+                        }
                         string delta = type == "response.output_text.delta" ? StringField(evt, "delta")
-                            : type == "content_block_delta" ? StringField(Field(evt, "delta"), "text")
-                            : StringField(Field(Objects(Field(evt, "choices")).FirstOrDefault(), "delta"), "content");
+                            : type == "content_block_delta" ? StringField(contentDelta, "text")
+                            : StringField(chatDelta, "content");
                         if (delta.Length != 0)
                         {
+                            if (measurement != null) measurement.Text(delta);
                             output.Append(delta);
                             if (update != null && (!published || clock.ElapsedMilliseconds >= 60))
                             {
@@ -360,6 +497,13 @@ namespace Margin
                 }
             }
             return RequireAnswer(output.ToString());
+        }
+
+        private static long? TokenCount(object data, string field)
+        {
+            long value;
+            return long.TryParse(Convert.ToString(Field(data, field), System.Globalization.CultureInfo.InvariantCulture), out value) && value >= 0
+                ? (long?)value : null;
         }
 
         private static string RequireAnswer(string text)

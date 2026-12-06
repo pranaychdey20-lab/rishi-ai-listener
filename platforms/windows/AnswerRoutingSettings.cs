@@ -14,32 +14,110 @@ namespace Margin
         {
             public AnswerRoute Route { get; private set; }
             public string Label { get; private set; }
-            public RouteChoice(AnswerRoute route, string label) { Route = route; Label = label; }
+            public string Capability { get; private set; }
+            public string Latency { get; private set; }
+            public RouteChoice(AnswerRoute route, string label, string capability = null, string latency = null)
+            {
+                Route = route; Label = label; Capability = capability; Latency = latency;
+            }
         }
 
         private IEnumerable<AnswerRoute> ConfiguredRoutes()
         {
             var prefs = library.Preferences;
-            foreach (var account in prefs.Accounts)
-                foreach (string model in account.Models ?? new string[0])
-                    yield return new AnswerRoute { AccountId = account.Id, Provider = account.Provider, Model = model };
-
-            var existing = new[]
-            {
-                new { Provider = "Codex", Models = codexModels.Concat(new[] { prefs.CodexModel }) },
-                new { Provider = "Claude", Models = new[] { "haiku", "sonnet", "opus", prefs.ClaudeModel }.AsEnumerable() },
-                new { Provider = "OpenAI API", Models = (prefs.OpenAiApiModels ?? new string[0]).AsEnumerable() },
-                new { Provider = "Claude API", Models = (prefs.ClaudeApiModels ?? new string[0]).AsEnumerable() },
-                new { Provider = "Groq API", Models = (prefs.GroqApiModels ?? new string[0]).AsEnumerable() },
-                new { Provider = "OpenAI-compatible API", Models = (prefs.OpenAiCompatible.Models ?? new string[0]).Concat(new[] { prefs.OpenAiCompatible.Model }) },
-                new { Provider = "Anthropic-compatible API", Models = (prefs.AnthropicCompatible.Models ?? new string[0]).Concat(new[] { prefs.AnthropicCompatible.Model }) }
-            };
-            foreach (var source in existing)
-                foreach (string model in source.Models.Where(value => !string.IsNullOrWhiteSpace(value)).Distinct())
-                    yield return new AnswerRoute { Provider = source.Provider, Model = model };
+            var accounts = prefs.Accounts.Select(account => new AnswerRoute { AccountId = account.Id, Provider = account.Provider })
+                .Concat(new[] { new AnswerRoute { Provider = "Codex" }, new AnswerRoute { Provider = "Claude" } })
+                .Concat(AnswerRoutes.ApiProviders.Where(provider => !prefs.MigratedApiAccounts.ContainsKey(provider))
+                    .Select(provider => new AnswerRoute { Provider = provider }));
+            foreach (var account in accounts)
+                foreach (string model in ModelTesting.VerifiedModels(prefs, account))
+                {
+                    var route = account.Snapshot();
+                    route.Model = model;
+                    if (ModelTesting.Eligible(prefs, route)) yield return route;
+                }
         }
 
-        private FrameworkElement RoutingSettings()
+        private string ModelCapability(AnswerRoute route)
+        {
+            return ModelTesting.Capability(library.Preferences, route);
+        }
+
+        private static DataTemplate AnswerModelTemplate()
+        {
+            var row = new FrameworkElementFactory(typeof(DockPanel));
+            var timing = new FrameworkElementFactory(typeof(TextBlock), "LatencyLabel");
+            timing.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding("Latency"));
+            timing.SetResourceReference(TextBlock.ForegroundProperty, "Secondary");
+            timing.SetValue(TextBlock.FontFamilyProperty, new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"));
+            timing.SetValue(TextBlock.FontSizeProperty, 11.0);
+            timing.SetValue(TextBlock.VerticalAlignmentProperty, VerticalAlignment.Center);
+            timing.SetValue(TextBlock.TextAlignmentProperty, TextAlignment.Right);
+            timing.SetValue(FrameworkElement.WidthProperty, 112.0);
+            timing.SetValue(DockPanel.DockProperty, Dock.Right);
+            row.AppendChild(timing);
+            var badge = new FrameworkElementFactory(typeof(Border), "CapabilityBadge");
+            badge.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
+            badge.SetValue(Border.PaddingProperty, new Thickness(7, 2, 7, 2));
+            badge.SetValue(FrameworkElement.MarginProperty, new Thickness(8, 0, 0, 0));
+            badge.SetResourceReference(Border.BackgroundProperty, "AccentSoft");
+            var caption = new FrameworkElementFactory(typeof(TextBlock));
+            caption.SetValue(TextBlock.FontSizeProperty, 11.0);
+            caption.SetValue(TextBlock.FontWeightProperty, FontWeights.SemiBold);
+            caption.SetResourceReference(TextBlock.ForegroundProperty, "Ink");
+            caption.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding("Capability"));
+            badge.AppendChild(caption);
+            badge.SetValue(DockPanel.DockProperty, Dock.Right);
+            badge.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            row.AppendChild(badge);
+            var label = new FrameworkElementFactory(typeof(TextBlock));
+            label.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding("Label"));
+            label.SetResourceReference(TextBlock.ForegroundProperty, "Ink");
+            label.SetValue(TextBlock.VerticalAlignmentProperty, VerticalAlignment.Center);
+            label.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
+            row.AppendChild(label);
+            var template = new DataTemplate { VisualTree = row };
+            var noCapability = new DataTrigger { Binding = new System.Windows.Data.Binding("Capability"), Value = null };
+            noCapability.Setters.Add(new Setter(UIElement.VisibilityProperty, Visibility.Collapsed, "CapabilityBadge"));
+            noCapability.Setters.Add(new Setter(UIElement.VisibilityProperty, Visibility.Collapsed, "LatencyLabel"));
+            template.Triggers.Add(noCapability);
+            return template;
+        }
+
+        private static ComboBox ReasoningPicker(bool allowInherit = false)
+        {
+            var levels = new List<KeyValuePair<string, string>>();
+            if (allowInherit) levels.Add(new KeyValuePair<string, string>("", "Provider default"));
+            levels.AddRange(new[] { new KeyValuePair<string, string>("default", "Default"),
+                new KeyValuePair<string, string>("low", "Low"), new KeyValuePair<string, string>("medium", "Medium"),
+                new KeyValuePair<string, string>("high", "High") });
+            return new ComboBox { ItemsSource = levels, DisplayMemberPath = "Value", SelectedValuePath = "Key" };
+        }
+
+        private static long FirstText(Settings settings, AnswerRoute route)
+        {
+            var result = ModelTesting.Result(settings, route);
+            var sample = result.SpeedTiming ?? result.TextTiming;
+            return sample == null ? long.MaxValue : sample.FirstTextMilliseconds ?? long.MaxValue;
+        }
+
+        private const double EffortRightInset = 12;
+
+        private static Grid ModelEffortRow(FrameworkElement model, FrameworkElement effort, double borderInset = 0)
+        {
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = View.Fill });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(EffortRightInset - borderInset) });
+            model.VerticalAlignment = VerticalAlignment.Center;
+            effort.VerticalAlignment = VerticalAlignment.Center;
+            View.Put(row, model);
+            View.Put(row, effort, column: 2);
+            return row;
+        }
+
+        private FrameworkElement RoutingSettings(out Action refresh)
         {
             Settings prefs = library.Preferences;
             var panel = new StackPanel();
@@ -47,59 +125,57 @@ namespace Margin
             render = () =>
             {
                 panel.Children.Clear();
-                panel.Children.Add(View.Text("Provider accounts", 15, "Ink", true));
-                var accounts = new StackPanel();
-                foreach (var item in prefs.Accounts)
-                {
-                    var account = item;
-                    var row = new DockPanel();
-                    var edit = View.Button("Edit", () => EditAccount(account, render), "Quiet");
-                    var delete = View.Button("Remove", () =>
-                    {
-                        if (MessageBox.Show(this, "Remove " + account.Name + " and its saved key and routes?",
-                            "Remove provider account", MessageBoxButton.OKCancel, MessageBoxImage.Warning,
-                            MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
-                        try { ApiProvider.DeleteKey(account); }
-                        catch (Exception error) { MessageBox.Show(this, error.Message, "Could not remove the saved key"); return; }
-                        prefs.Accounts.Remove(account);
-                        prefs.FallbackRoutes.RemoveAll(route => route.AccountId == account.Id);
-                        if (prefs.PrimaryRoute != null && prefs.PrimaryRoute.AccountId == account.Id) prefs.PrimaryRoute = null;
-                        StoreSettings();
-                        RefreshStatus();
-                        render();
-                    }, "Quiet");
-                    DockPanel.SetDock(delete, Dock.Right);
-                    DockPanel.SetDock(edit, Dock.Right);
-                    row.Children.Add(delete);
-                    row.Children.Add(edit);
-                    row.Children.Add(View.Text(account.Name + " · " + account.Provider, 13, "Secondary"));
-                    View.Pad(row, 6);
-                    accounts.Children.Add(row);
-                }
-                panel.Children.Add(accounts);
-                var create = View.Button("Add API account", () => EditAccount(null, render), "Quiet");
-                create.HorizontalAlignment = HorizontalAlignment.Left;
-                View.Pad(create, 8);
-                panel.Children.Add(create);
-
-                var choices = ConfiguredRoutes().Select(route => new RouteChoice(route, AnswerRoutes.Label(prefs, route))).ToArray();
-                var primaryTitle = View.Text("Primary model override", 13, "Ink", true);
-                View.Pad(primaryTitle, 14);
-                panel.Children.Add(primaryTitle);
-                var primaryOptions = new[] { new RouteChoice(null, "Use the provider and model selected above") }.Concat(choices).ToArray();
-                var primary = new ComboBox { ItemsSource = primaryOptions, DisplayMemberPath = "Label",
-                    SelectedItem = primaryOptions.FirstOrDefault(item => item.Route != null && prefs.PrimaryRoute != null &&
-                        item.Route.Key == prefs.PrimaryRoute.Key) ?? primaryOptions[0] };
-                AutomationProperties.SetName(primary, "Primary model override");
-                View.Pad(primary, 6);
-                panel.Children.Add(primary);
+                panel.Children.Add(View.Text("Answering models", 19, "Ink", true));
+                var timingNote = View.Text("Fastest first · time to first text at Low or provider default", 11, "Secondary");
+                View.Pad(timingNote, 4);
+                panel.Children.Add(timingNote);
+                var template = AnswerModelTemplate();
+                var choices = ConfiguredRoutes().OrderBy(route => FirstText(prefs, route))
+                    .ThenBy(route => ModelTesting.Result(prefs, route).AnswerMilliseconds ?? long.MaxValue)
+                    .ThenBy(route => AnswerRoutes.Label(prefs, route), StringComparer.CurrentCultureIgnoreCase)
+                    .Select(route => new RouteChoice(route, AnswerRoutes.Label(prefs, route), ModelCapability(route),
+                        ModelTesting.TimingLabel(ModelTesting.Result(prefs, route)))).ToArray();
+                var current = AnswerRoutes.Primary(prefs);
+                var primaryTitle = View.Text("Main answer model", 13, "Ink", true);
+                var reasoningTitle = View.Text("Reasoning", 12, "Secondary", true);
+                var titles = ModelEffortRow(primaryTitle, reasoningTitle);
+                View.Pad(titles, 13);
+                panel.Children.Add(titles);
+                var primaryOptions = new[] { new RouteChoice(null, "Choose a tested model") }.Concat(choices).ToArray();
+                var primary = new ComboBox { ItemsSource = primaryOptions, ItemTemplate = template,
+                    SelectedItem = choices.FirstOrDefault(item => item.Route.Key == current.Key) ?? primaryOptions[0] };
+                AutomationProperties.SetName(primary, "Main answer model");
+                var mainEffort = ReasoningPicker(allowInherit: true);
+                AutomationProperties.SetName(mainEffort, "Main model reasoning");
+                mainEffort.SelectedValue = current.Effort ?? "";
+                mainEffort.IsEnabled = !string.IsNullOrEmpty(current.Model);
+                bool syncingEffort = false;
+                var mainRow = ModelEffortRow(primary, mainEffort);
+                View.Pad(mainRow, 6);
+                panel.Children.Add(mainRow);
+                Action refreshFallbackChoices = null;
                 primary.SelectionChanged += (sender, args) =>
                 {
                     if (args.AddedItems.Count == 0) return;
                     var choice = (RouteChoice)args.AddedItems[0];
-                    prefs.PrimaryRoute = choice.Route == null ? null : choice.Route.Snapshot();
+                    if (choice.Route != null && (prefs.PrimaryRoute == null || prefs.PrimaryRoute.Key != choice.Route.Key))
+                        prefs.PrimaryRoute = choice.Route.Snapshot();
+                    syncingEffort = true;
+                    mainEffort.SelectedValue = choice.Route == null || prefs.PrimaryRoute == null ? "" : prefs.PrimaryRoute.Effort ?? "";
+                    mainEffort.IsEnabled = choice.Route != null;
+                    syncingEffort = false;
+                    if (refreshFallbackChoices != null) refreshFallbackChoices();
                     StoreSettings();
                     RefreshStatus();
+                };
+                mainEffort.SelectionChanged += (sender, args) =>
+                {
+                    var choice = primary.SelectedItem as RouteChoice;
+                    if (syncingEffort || args.AddedItems.Count == 0 || choice == null || choice.Route == null) return;
+                    var selected = ((KeyValuePair<string, string>)args.AddedItems[0]).Key;
+                    prefs.PrimaryRoute = choice.Route.Snapshot();
+                    prefs.PrimaryRoute.Effort = selected.Length == 0 ? null : selected;
+                    StoreSettings();
                 };
 
                 var title = View.Text("Fallback models", 15, "Ink", true);
@@ -111,23 +187,37 @@ namespace Margin
                 var enable = Option("Multiple replies", prefs.MultipleReplies, value => { prefs.MultipleReplies = value; StoreSettings(); render(); });
                 View.Pad(enable, 8);
                 panel.Children.Add(enable);
-                for (int index = 0; index < prefs.FallbackRoutes.Count; index++)
+                var shownFallbacks = prefs.FallbackRoutes.Where(route => ModelTesting.Eligible(prefs, route)).ToArray();
+                for (int index = 0; index < shownFallbacks.Length; index++)
                 {
                     int position = index;
-                    var route = prefs.FallbackRoutes[index];
+                    var route = shownFallbacks[index];
                     var row = new StackPanel();
-                    var label = View.Text((index + 1) + ". " + AnswerRoutes.Label(prefs, route), 13, "Ink", true);
-                    row.Children.Add(label);
+                    var label = new ContentControl { ContentTemplate = template, Margin = new Thickness(11, 0, 28, 0), Content =
+                        new RouteChoice(route, (index + 1) + ". " + AnswerRoutes.Label(prefs, route), ModelCapability(route),
+                            ModelTesting.TimingLabel(ModelTesting.Result(prefs, route))) };
+                    var effort = ReasoningPicker(allowInherit: true);
+                    effort.SelectedValue = route.Effort ?? "";
+                    AutomationProperties.SetName(effort, "Reasoning effort for " + AnswerRoutes.Label(prefs, route));
+                    effort.SelectionChanged += (sender, args) =>
+                    {
+                        if (args.AddedItems.Count == 0) return;
+                        string selected = ((KeyValuePair<string, string>)args.AddedItems[0]).Key;
+                        route.Effort = selected.Length == 0 ? null : selected;
+                        StoreSettings();
+                    };
+                    var modelRow = ModelEffortRow(label, effort, borderInset: 1);
+                    row.Children.Add(modelRow);
                     var actions = new WrapPanel();
-                    var up = View.Button("Move up", () => MoveFallback(position, -1, render), "Quiet");
-                    var down = View.Button("Move down", () => MoveFallback(position, 1, render), "Quiet");
+                    var up = View.Button("Move up", () => MoveFallback(route, shownFallbacks[position - 1], render), "Quiet");
+                    var down = View.Button("Move down", () => MoveFallback(route, shownFallbacks[position + 1], render), "Quiet");
                     up.IsEnabled = index > 0;
-                    down.IsEnabled = index < prefs.FallbackRoutes.Count - 1;
+                    down.IsEnabled = index < shownFallbacks.Length - 1;
                     actions.Children.Add(up);
                     actions.Children.Add(down);
                     actions.Children.Add(View.Button("Remove", () =>
                     {
-                        prefs.FallbackRoutes.RemoveAt(position);
+                        prefs.FallbackRoutes.Remove(route);
                         StoreSettings();
                         render();
                     }, "Quiet"));
@@ -139,50 +229,67 @@ namespace Margin
                             StoreSettings();
                             render();
                         });
-                        compare.IsEnabled = route.Compare || prefs.FallbackRoutes.Count(item => item.Compare) < AnswerRoutes.MaxComparisons;
+                        compare.IsEnabled = route.Compare || shownFallbacks.Count(item => item.Compare) < AnswerRoutes.MaxComparisons;
                         compare.Margin = new Thickness(8, 0, 0, 0);
                         actions.Children.Add(compare);
                     }
                     View.Pad(actions, 4);
                     row.Children.Add(actions);
-                    View.Pad(row, 9);
-                    panel.Children.Add(row);
+                    var fallbackCard = View.Card(row, "Paper", new Thickness(0, 8, 0, 5), 10);
+                    View.Pad(fallbackCard, 8);
+                    panel.Children.Add(fallbackCard);
                 }
-                var available = choices.Where(choice => !prefs.FallbackRoutes.Any(route => route.Key == choice.Route.Key)).ToArray();
-                var select = new ComboBox { ItemsSource = available, DisplayMemberPath = "Label", SelectedIndex = available.Length == 0 ? -1 : 0 };
+                var select = new ComboBox { ItemTemplate = template };
                 AutomationProperties.SetName(select, "Available fallback model");
-                View.Pad(select, 9);
-                panel.Children.Add(select);
+                var fallbackEffort = ReasoningPicker(allowInherit: true);
+                fallbackEffort.SelectedValue = "";
+                AutomationProperties.SetName(fallbackEffort, "New fallback reasoning");
+                var fallbackRow = ModelEffortRow(select, fallbackEffort);
+                View.Pad(fallbackRow, 9);
+                panel.Children.Add(fallbackRow);
                 var add = View.Button("Add fallback model", () =>
                 {
                     var choice = select.SelectedItem as RouteChoice;
                     if (choice == null) return;
-                    prefs.FallbackRoutes.Add(choice.Route.Snapshot());
+                    var route = choice.Route.Snapshot();
+                    var effort = fallbackEffort.SelectedValue as string;
+                    route.Effort = string.IsNullOrEmpty(effort) ? null : effort;
+                    prefs.FallbackRoutes.Add(route);
                     StoreSettings();
                     render();
                 }, "Quiet");
-                add.IsEnabled = available.Length > 0;
+                refreshFallbackChoices = () =>
+                {
+                    var active = AnswerRoutes.Primary(prefs);
+                    var available = choices.Where(choice => choice.Route.Key != active.Key &&
+                        !prefs.FallbackRoutes.Any(route => route.Key == choice.Route.Key)).ToArray();
+                    select.ItemsSource = available;
+                    select.SelectedIndex = available.Length > 0 ? 0 : -1;
+                    select.IsEnabled = fallbackEffort.IsEnabled = add.IsEnabled = available.Length > 0;
+                };
+                refreshFallbackChoices();
                 add.HorizontalAlignment = HorizontalAlignment.Left;
                 View.Pad(add, 6);
                 panel.Children.Add(add);
             };
+            refresh = render;
             render();
             return View.Card(panel);
         }
 
-        private void MoveFallback(int from, int delta, Action render)
+        private void MoveFallback(AnswerRoute route, AnswerRoute neighbor, Action render)
         {
             var chain = library.Preferences.FallbackRoutes;
-            int to = from + delta;
-            if (to < 0 || to >= chain.Count) return;
-            var route = chain[from];
-            chain.RemoveAt(from);
-            chain.Insert(to, route);
+            int from = chain.IndexOf(route);
+            int to = chain.IndexOf(neighbor);
+            if (from < 0 || to < 0) return;
+            chain[from] = neighbor;
+            chain[to] = route;
             StoreSettings();
             render();
         }
 
-        private void EditAccount(AnswerAccount existing, Action refresh)
+        private void EditAccount(AnswerAccount existing, Action refresh, string preferredProvider = null)
         {
             var dialog = new Window { Title = existing == null ? "Add API account" : "Edit API account", Owner = this,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner, Width = 500, SizeToContent = SizeToContent.Height,
@@ -190,7 +297,7 @@ namespace Margin
             dialog.SourceInitialized += (sender, args) => Native.ApplyCapturePreference(dialog, library.Preferences.ExcludeFromCapture);
             var stack = new StackPanel { Margin = new Thickness(22) };
             dialog.Content = View.Frame(stack, "Paper");
-            var provider = new ComboBox { ItemsSource = AnswerRoutes.ApiProviders, SelectedItem = existing == null ? "Groq API" : existing.Provider,
+            var provider = new ComboBox { ItemsSource = AnswerRoutes.ApiProviders, SelectedItem = existing == null ? preferredProvider ?? "Groq API" : existing.Provider,
                 IsEnabled = existing == null };
             var name = new TextBox { Text = existing == null ? "" : existing.Name, MaxLength = 60 };
             var endpoint = new TextBox { Text = existing == null || existing.Connection == null ? "" : existing.Connection.Endpoint, MaxLength = 2000 };
@@ -208,6 +315,9 @@ namespace Margin
             stack.Children.Add(bearer);
             stack.Children.Add(responses);
             StatusField(stack, "API key", key);
+            var reuse = Option("Use the key previously saved for this URL", false, ignored => { });
+            View.Pad(reuse, 6);
+            stack.Children.Add(reuse);
             StatusField(stack, "Model IDs, separated by commas", models);
             var id = existing == null ? Guid.NewGuid().ToString("N") : existing.Id;
 
@@ -217,9 +327,17 @@ namespace Margin
                 endpoint.Visibility = urlLabel.Visibility = ApiProvider.IsCustom(format) ? Visibility.Visible : Visibility.Collapsed;
                 bearer.Visibility = format == "Anthropic-compatible API" ? Visibility.Visible : Visibility.Collapsed;
                 responses.Visibility = format == "OpenAI-compatible API" ? Visibility.Visible : Visibility.Collapsed;
+                reuse.Visibility = existing == null && ApiProvider.IsCustom(format) ? Visibility.Visible : Visibility.Collapsed;
             };
             provider.SelectionChanged += (sender, args) => showEndpoint();
             showEndpoint();
+            Func<string, Uri, string> recoverKey = (format, uri) =>
+            {
+                if (reuse.Visibility != Visibility.Visible || reuse.IsChecked != true) return "";
+                string saved = ApiProvider.ReadKey(format, uri);
+                if (saved.Length == 0) throw new InvalidOperationException("No key was previously saved for this URL. Enter the API key for this account.");
+                return saved;
+            };
             var buttons = new WrapPanel();
             Button fetch = null, save = null;
             fetch = View.Button("Fetch models", async () =>
@@ -231,6 +349,7 @@ namespace Margin
                     string format = (string)provider.SelectedItem;
                     Uri uri = ApiProvider.Endpoint(format, endpoint.Text);
                     string secret = key.Password.Trim();
+                    if (secret.Length == 0) secret = recoverKey(format, uri);
                     if (secret.Length == 0 && existing != null) secret = ApiProvider.ReadKey(format, uri, id);
                     using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25)))
                     {
@@ -251,9 +370,10 @@ namespace Margin
                     string title = name.Text.Trim();
                     string[] modelIds = models.Text.Split(new[] { ',', '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries)
                         .Select(value => value.Trim()).Where(value => value.Length > 0).Distinct().ToArray();
-                    if (title.Length == 0 || modelIds.Length == 0) throw new InvalidOperationException("Enter a name and at least one model ID.");
+                    if (title.Length == 0) throw new InvalidOperationException("Enter an account name.");
                     Uri uri = ApiProvider.Endpoint(format, endpoint.Text);
                     string secret = key.Password.Trim();
+                    if (secret.Length == 0) secret = recoverKey(format, uri);
                     if (secret.Length == 0 && !ApiProvider.IsCustom(format) && existing == null)
                         throw new InvalidOperationException("Enter this account’s API key.");
                     var profile = new AnswerAccount { Id = id, Name = title, Provider = format, Models = modelIds,
@@ -261,12 +381,18 @@ namespace Margin
                         {
                             Endpoint = uri.AbsoluteUri, Responses = responses.IsChecked == true, Bearer = bearer.IsChecked == true
                         } : null };
-                    if (secret.Length > 0) ApiProvider.SaveKey(format, secret, uri, id);
+                    if (secret.Length > 0)
+                    {
+                        ApiProvider.SaveKey(format, secret, uri, id);
+                        if (existing != null) library.Preferences.ModelTests.Remove(ModelTesting.AccountKey(library.Preferences,
+                            new AnswerRoute { Provider = existing.Provider, AccountId = existing.Id }));
+                    }
                     if (existing != null && existing.Connection != null && existing.Connection.Endpoint != uri.AbsoluteUri)
                         ApiProvider.DeleteKey(existing);
                     if (existing != null) library.Preferences.Accounts[library.Preferences.Accounts.IndexOf(existing)] = profile;
                     else library.Preferences.Accounts.Add(profile);
                     library.SaveSettings();
+                    RefreshStatus();
                     refresh();
                     dialog.Close();
                 }
@@ -334,7 +460,10 @@ namespace Margin
                 }, "Quiet");
                 DockPanel.SetDock(bind, Dock.Right);
                 row.Children.Add(bind);
-                row.Children.Add(View.Text(item.Value, 13, "Secondary"));
+                var label = View.Text(item.Value, 13, "Secondary");
+                label.VerticalAlignment = VerticalAlignment.Center;
+                label.Margin = new Thickness(0, 0, 12, 0);
+                row.Children.Add(label);
                 View.Pad(row, 7);
                 panel.Children.Add(row);
             }

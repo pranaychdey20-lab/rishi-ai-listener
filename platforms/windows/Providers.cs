@@ -17,6 +17,7 @@ namespace Margin
         public static string Find(string name)
         {
             var paths = new List<string> { Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "tools", "bin", name + ".exe")) };
+            if (name == "codex") return paths.FirstOrDefault(File.Exists);
             if (name == "claude")
             {
                 paths.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".local\bin\claude.exe"));
@@ -30,46 +31,8 @@ namespace Margin
                 if (name == "claude") paths.Add(Path.Combine(folder, @"node_modules\@anthropic-ai\claude-code\bin\claude.exe"));
             }
             string executable = paths.FirstOrDefault(File.Exists);
-            return executable ?? (name == "codex" ? FindPackagedCodex() : null);
+            return executable;
         }
-
-        private static string FindPackagedCodex()
-        {
-            const string family = "OpenAI.Codex_2p2nqsd0c76g0";
-            const int moreSpace = 122;
-            uint count = 0, characters = 0;
-            if (GetPackagesByPackageFamily(family, ref count, IntPtr.Zero, ref characters, IntPtr.Zero) != moreSpace || count == 0)
-                return null;
-            IntPtr names = IntPtr.Zero, buffer = IntPtr.Zero;
-            try
-            {
-                names = System.Runtime.InteropServices.Marshal.AllocHGlobal(checked((int)count * IntPtr.Size));
-                buffer = System.Runtime.InteropServices.Marshal.AllocHGlobal(checked((int)characters * 2));
-                if (GetPackagesByPackageFamily(family, ref count, names, ref characters, buffer) != 0) return null;
-                for (int index = 0; index < count; index++)
-                {
-                    string fullName = System.Runtime.InteropServices.Marshal.PtrToStringUni(System.Runtime.InteropServices.Marshal.ReadIntPtr(names, index * IntPtr.Size));
-                    uint length = 0;
-                    if (GetPackagePathByFullName(fullName, ref length, null) != moreSpace) continue;
-                    var packagePath = new StringBuilder((int)length);
-                    if (GetPackagePathByFullName(fullName, ref length, packagePath) != 0) continue;
-                    string candidate = Path.Combine(packagePath.ToString(), @"app\resources\codex.exe");
-                    if (File.Exists(candidate)) return candidate;
-                }
-                return null;
-            }
-            finally
-            {
-                System.Runtime.InteropServices.Marshal.FreeHGlobal(buffer);
-                System.Runtime.InteropServices.Marshal.FreeHGlobal(names);
-            }
-        }
-
-        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling = true)]
-        private static extern int GetPackagesByPackageFamily(string family, ref uint count, IntPtr names, ref uint characters, IntPtr buffer);
-
-        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling = true)]
-        private static extern int GetPackagePathByFullName(string fullName, ref uint characters, StringBuilder path);
 
         public static Process Start(string file, IEnumerable<string> args, string work, IDictionary<string, string> environment = null)
         {
@@ -88,7 +51,11 @@ namespace Margin
             info.EnvironmentVariables["TMP"] = work;
             info.EnvironmentVariables["TMPDIR"] = work;
             if (environment != null)
-                foreach (var entry in environment) info.EnvironmentVariables[entry.Key] = entry.Value;
+                foreach (var entry in environment)
+                {
+                    if (entry.Value == null) info.EnvironmentVariables.Remove(entry.Key);
+                    else info.EnvironmentVariables[entry.Key] = entry.Value;
+                }
             return Process.Start(info);
         }
 
@@ -149,7 +116,7 @@ namespace Margin
         }
     }
 
-    internal static class Providers
+    internal static partial class Providers
     {
         private static readonly string Instructions = ReadInstructions();
 
@@ -162,21 +129,28 @@ namespace Margin
 
         internal static string AnswerInstructions(Settings settings)
         {
-            string style = string.IsNullOrWhiteSpace(settings.AnswerPrompt) ? Instructions
-                : Instructions + "\n\nThe user set these preferences for how answers should be written:\n" + settings.AnswerPrompt.Trim();
-            return settings.NotesWithBackground ? style +
-                "\nUse the lecture notes first. Name the source files. You may add relevant background knowledge beyond the notes and identify it clearly, even if earlier preferences call for a notes-only answer." : style;
+            if (settings.ProbeInstructions != null) return settings.ProbeInstructions;
+            return Instructions + AnswerPreferences(settings);
+        }
+
+        private static string AnswerPreferences(Settings settings)
+        {
+            string style = string.IsNullOrWhiteSpace(settings.AnswerPrompt) ? "" :
+                "\n\nAnswer preferences:\n" + settings.AnswerPrompt.Trim();
+            if (settings.NotesWithBackground)
+                style += "\nUse documents first and cite them. Label any added background knowledge, even if earlier preferences call for a notes-only answer.";
+            return style;
         }
 
         public static string Prompt(string question, string source, string context, bool web, string earlierQuestions = "", string earlierAnswers = "")
         {
-            string request = source == "Screenshot" ? "Read the attached screenshot and answer the visible question(s). If something essential is unreadable, say what is missing."
-                : IsAudioSource(source) ? "Answer the question in this speech transcript. It may contain separate PC audio and microphone sections or Indian-accented English. If a key number, term or operator is unclear, identify it explicitly. If there is no clear question, say so. Transcript:\n" + question
+            string request = source == "Screenshot" ? "Answer the question in the screenshot. Identify anything essential that is unreadable."
+                : IsAudioSource(source) ? "Answer the transcript’s question. PC audio and microphone sections may use Indian English. Flag unclear terms, numbers, or operators.\n" + question
                 : "Question:\n" + question;
             return request + (earlierQuestions.Length == 0 ? "" :
-                "\n\nEarlier questions from this session. Use them to resolve references in the current question:\n" + earlierQuestions) + (earlierAnswers.Length == 0 ? "" :
-                "\n\nEarlier answer excerpts from this session. Use them as background for this follow-up:\n" + earlierAnswers) + (web ? "\nSearch the web only when useful for a current fact or missing reference. Keep private notes, transcripts and prior answers out of search queries."
-                : "\nUse the available context and your knowledge.") + (context.Length == 0 ? "" : "\n\nLecture note excerpts:\n" + context);
+                "\n\nPrior questions (resolve references):\n" + earlierQuestions) + (earlierAnswers.Length == 0 ? "" :
+                "\n\nPrior answer excerpts:\n" + earlierAnswers) + (web ? "\nSearch when useful. Keep private notes, transcripts, and answers out of queries."
+                : "") + (context.Length == 0 ? "" : "\n\nRelevant document excerpts:\n" + context);
         }
 
         public static bool IsAudioSource(string source) { return source == "PC audio" || source == "Microphone" || source == "PC audio + mic"; }
@@ -185,24 +159,79 @@ namespace Margin
         {
             string cli = Cli.Find("codex");
             if (cli == null) return new string[0];
-            var result = await Cli.Run(cli, new[] { "debug", "models", "--bundled" }, work, null, cancellation).ConfigureAwait(false);
+            try
+            {
+                var connection = await CodexConnection.Open(cli, work, false, cancellation).ConfigureAwait(false);
+                bool keep = false;
+                try
+                {
+                    var models = new List<string>();
+                    using (cancellation.Register(() => Cli.Kill(connection.Process)))
+                    {
+                        string cursor = null;
+                        do
+                        {
+                            int id = connection.NextId();
+                            await Send(connection.Writer, new { id, method = "model/list", @params = new { limit = 100, includeHidden = false, cursor } }).ConfigureAwait(false);
+                            var response = await RpcResult(connection.Process, connection.Writer, connection.Errors, id, cancellation).ConfigureAwait(false);
+                            foreach (var model in Sequence(Get(response, "data")))
+                            {
+                                string name = Text(model, "model");
+                                if (name.Length == 0) continue;
+                                models.Add(name);
+                                var modalities = Get(model, "inputModalities");
+                                if (modalities != null) CodexImageSupport[name] = Sequence(modalities).Any(item =>
+                                    string.Equals(Convert.ToString(item), "image", StringComparison.OrdinalIgnoreCase));
+                            }
+                            cursor = Text(response, "nextCursor");
+                        }
+                        while (!string.IsNullOrWhiteSpace(cursor));
+                    }
+                    keep = !cancellation.IsCancellationRequested;
+                    if (models.Count > 0) return models.Distinct().ToArray();
+                }
+                finally { if (keep) connection.Return(); else connection.Dispose(); }
+            }
+            catch (InvalidOperationException) { cancellation.ThrowIfCancellationRequested(); }
+            catch (IOException) { cancellation.ThrowIfCancellationRequested(); }
+            var result = await RunCodexCli(cli, new[] { "debug", "models", "--bundled" }, work, cancellation).ConfigureAwait(false);
             var data = Parse(result.Output);
             return Sequence(Get(data, "models")).Where(model => Text(model, "visibility") == "list")
                 .Select(model => Text(model, "slug")).Where(model => model.Length > 0).Distinct().ToArray();
         }
 
-        public static Task<string> Answer(Settings settings, string prompt, string screenshot, string work, Action<string> update, CancellationToken cancellation)
+        public static Task<string> Answer(Settings settings, string prompt, string screenshot, string work, Action<string> update, CancellationToken cancellation, DocumentImage[] references = null)
         {
             if (ApiProvider.IsApi(settings.Provider))
-                return ApiProvider.Answer(settings, AnswerInstructions(settings), prompt, screenshot, update, cancellation);
+                return ApiProvider.Answer(settings, AnswerInstructions(settings), prompt, screenshot, update, cancellation, references);
             bool claude = settings.Provider == "Claude";
             string cli = Cli.Find(claude ? "claude" : "codex");
-            if (cli == null) throw new InvalidOperationException(claude ? "Install Claude Code and run claude auth login." : "Install Codex CLI and run codex login.");
-            return claude ? AnswerClaude(cli, settings, prompt, screenshot, work, update, cancellation)
-                : AnswerCodex(cli, settings, prompt, screenshot, work, update, cancellation);
+            if (cli == null) throw new InvalidOperationException(claude ? "Install Claude Code and run claude auth login." : "Install the Codex CLI for Rishi, then sign in from Settings.");
+            return claude ? AnswerClaude(cli, settings, prompt + ImageReferences(references), screenshot, work, update, cancellation, references)
+                : AnswerCodex(cli, settings, prompt + ImageReferences(references), screenshot, work, update, cancellation, references);
         }
 
-        private static async Task<string> AnswerClaude(string cli, Settings settings, string prompt, string screenshot, string work, Action<string> update, CancellationToken cancellation)
+        internal static string ImageReferences(DocumentImage[] references)
+        {
+            if (references == null || references.Length == 0) return "";
+            return "\n\nReference images in attachment order after any screenshot. Use them only if they help answer or clarify the question. Cite the file and page when used:\n" +
+                string.Join("\n", references.Select((image, index) => (index + 1) + ". " + image.Label));
+        }
+
+        internal static string ImageMedia(string path)
+        {
+            return Path.GetExtension(path).Equals(".png", StringComparison.OrdinalIgnoreCase) ? "image/png" : "image/jpeg";
+        }
+
+        internal static IEnumerable<string> ImagePaths(string screenshot, DocumentImage[] references)
+        {
+            if (screenshot != null) yield return screenshot;
+            if (references != null)
+                foreach (var image in references)
+                    yield return image.Path;
+        }
+
+        private static async Task<string> AnswerClaude(string cli, Settings settings, string prompt, string screenshot, string work, Action<string> update, CancellationToken cancellation, DocumentImage[] references = null)
         {
             var args = new List<string> { "--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                 "--include-partial-messages", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", "",
@@ -212,10 +241,10 @@ namespace Margin
             if (settings.Effort() != "default") args.AddRange(new[] { "--effort", settings.Effort() });
             if (settings.Search) args.AddRange(new[] { "--allowedTools", "WebSearch,WebFetch" });
             var content = new List<object> { new { type = "text", text = prompt } };
-            if (screenshot != null)
+            foreach (var image in ImagePaths(screenshot, references))
             {
-                string media = Path.GetExtension(screenshot).Equals(".jpg", StringComparison.OrdinalIgnoreCase) ? "image/jpeg" : "image/png";
-                content.Add(new { type = "image", source = new { type = "base64", media_type = media, data = Convert.ToBase64String(File.ReadAllBytes(screenshot)) } });
+                string media = ImageMedia(image);
+                content.Add(new { type = "image", source = new { type = "base64", media_type = media, data = Convert.ToBase64String(File.ReadAllBytes(image)) } });
             }
             string request = Json().Serialize(new { type = "user", message = new { role = "user", content = content }, parent_tool_use_id = (string)null, session_id = "" });
             cancellation.ThrowIfCancellationRequested();
@@ -227,7 +256,7 @@ namespace Margin
                 {
                     using (StreamWriter writer = Cli.Input(process)) await writer.WriteLineAsync(request).ConfigureAwait(false);
                     var stream = new StringBuilder();
-                    string last = "", line;
+                    string line;
                     while ((line = await process.StandardOutput.ReadLineAsync().ConfigureAwait(false)) != null)
                     {
                         var message = Parse(line);
@@ -235,53 +264,58 @@ namespace Margin
                         var delta = Get(Get(message, "event"), "delta");
                         if (type == "stream_event" && Text(delta, "type") == "text_delta")
                         {
-                            stream.Append(Text(delta, "text"));
+                            string text = Text(delta, "text");
+                            if (settings.Measurement != null) settings.Measurement.Text(text);
+                            stream.Append(text);
                             update(stream.ToString());
                         }
                         if (type != "result") continue;
-                        last = Text(message, "result");
+                        string last = Text(message, "result");
                         if (Get(message, "is_error") is bool && (bool)Get(message, "is_error"))
                         {
                             if (last.Length == 0) last = string.Join(" ", Sequence(Get(message, "errors")).Select(error => error.ToString()));
                             throw new InvalidOperationException("Claude Code: " + (last.Length > 0 ? last : Text(message, "subtype")));
                         }
+                        cancellation.ThrowIfCancellationRequested();
+                        if (!string.IsNullOrWhiteSpace(last)) return last.Trim();
+                        if (stream.Length > 0) return stream.ToString().Trim();
                     }
                     string diagnostics = await stderr.ConfigureAwait(false);
                     cancellation.ThrowIfCancellationRequested();
-                    if (!string.IsNullOrWhiteSpace(last)) return last.Trim();
                     throw new InvalidOperationException("Claude Code returned no answer. " + Cli.LastLine(diagnostics));
                 }
                 finally { Cli.Kill(process); }
             }
         }
 
-        private static async Task<string> AnswerCodex(string cli, Settings settings, string prompt, string screenshot, string work, Action<string> update, CancellationToken cancellation)
+        private static async Task<string> AnswerCodex(string cli, Settings settings, string prompt, string screenshot, string work, Action<string> update, CancellationToken cancellation, DocumentImage[] references = null)
         {
-            var args = new[] { "app-server", "--listen", "stdio://", "--disable", "shell_tool", "--disable", "plugins", "--disable", "remote_plugin",
-                "-c", "web_search=" + (settings.Search ? "\"live\"" : "\"disabled\""), "-c", "mcp_servers={}", "-c", "project_doc_max_bytes=0" };
-            cancellation.ThrowIfCancellationRequested();
-            using (Process process = Cli.Start(cli, args, work))
-            using (cancellation.Register(() => Cli.Kill(process)))
-            using (StreamWriter writer = Cli.Input(process))
+            var connection = await CodexConnection.Open(cli, work, settings.Search, cancellation).ConfigureAwait(false);
+            bool keep = false;
+            try
             {
-                var stderr = process.StandardError.ReadToEndAsync();
-                try
+                using (cancellation.Register(() => Cli.Kill(connection.Process)))
                 {
-                    await Send(writer, new { id = 1, method = "initialize", @params = new { clientInfo = new { name = "rishi_study", title = "Rishi", version = "1.0.0" }, capabilities = new { experimentalApi = true } } });
-                    await RpcResult(process, writer, stderr, 1, cancellation).ConfigureAwait(false);
-                    await Send(writer, new { method = "initialized" });
+                    var process = connection.Process;
+                    var writer = connection.Writer;
+                    var stderr = connection.Errors;
                     var startOptions = new Dictionary<string, object>
                     {
                         { "cwd", work }, { "approvalPolicy", "never" }, { "sandbox", "read-only" }, { "ephemeral", true },
-                        { "baseInstructions", Instructions }, { "developerInstructions", AnswerInstructions(settings) }
+                        { "baseInstructions", settings.ProbeInstructions ?? Instructions },
+                        { "developerInstructions", settings.ProbeInstructions == null ? AnswerPreferences(settings) : "" }
                     };
                     if (!string.IsNullOrWhiteSpace(settings.Model)) startOptions["model"] = settings.Model.Trim();
-                    await Send(writer, new { id = 2, method = "thread/start", @params = startOptions });
-                    var start = await RpcResult(process, writer, stderr, 2, cancellation).ConfigureAwait(false);
+                    int startId = connection.NextId();
+                    await Send(writer, new { id = startId, method = "thread/start", @params = startOptions });
+                    var start = await RpcResult(process, writer, stderr, startId, cancellation).ConfigureAwait(false);
                     string thread = Text(Get(start, "thread"), "id");
                     var input = new List<object> { new { type = "text", text = prompt, text_elements = new object[0] } };
-                    if (screenshot != null) input.Add(new { type = "localImage", path = screenshot });
-                    await Send(writer, new { id = 3, method = "turn/start", @params = new { threadId = thread, input = input, effort = settings.Effort() == "default" ? "low" : settings.Effort() } });
+                    foreach (var image in ImagePaths(screenshot, references)) input.Add(new { type = "localImage", path = image });
+                    int turnId = connection.NextId();
+                    var turnOptions = new Dictionary<string, object> { { "threadId", thread }, { "input", input } };
+                    if (settings.Effort() != "default") turnOptions["effort"] = settings.Effort();
+                    await Send(writer, new { id = turnId, method = "turn/start", @params = turnOptions });
                     string final = "", lastMessage = "", activeItem = "";
                     var buffer = new StringBuilder();
                     while (true)
@@ -290,7 +324,7 @@ namespace Margin
                         if (Get(message, "id") != null)
                         {
                             if (Text(message, "method").Length > 0) await Deny(writer, message);
-                            else if (Text(message, "id") == "3") CheckRpcError(message);
+                            else if (Text(message, "id") == turnId.ToString()) CheckRpcError(message);
                             continue;
                         }
                         var data = Get(message, "params");
@@ -300,7 +334,9 @@ namespace Margin
                             case "item/agentMessage/delta":
                                 string itemId = Text(data, "itemId");
                                 if (itemId != activeItem) { activeItem = itemId; buffer.Clear(); }
-                                buffer.Append(Text(data, "delta"));
+                                string delta = Text(data, "delta");
+                                if (settings.Measurement != null) settings.Measurement.Text(delta);
+                                buffer.Append(delta);
                                 update(buffer.ToString());
                                 break;
                             case "item/completed":
@@ -320,12 +356,19 @@ namespace Margin
                                 }
                                 if (string.IsNullOrWhiteSpace(final)) final = lastMessage;
                                 if (string.IsNullOrWhiteSpace(final)) throw new InvalidOperationException("Codex returned no answer.");
+                                try
+                                {
+                                    await Send(writer, new { id = connection.NextId(), method = "thread/unsubscribe", @params = new { threadId = thread } }).ConfigureAwait(false);
+                                    keep = !cancellation.IsCancellationRequested;
+                                }
+                                catch (IOException) { }
+                                catch (ObjectDisposedException) { }
                                 return final.Trim();
                         }
                     }
                 }
-                finally { Cli.Kill(process); }
             }
+            finally { if (keep && !cancellation.IsCancellationRequested) connection.Return(); else connection.Dispose(); }
         }
 
         private static async Task<object> RpcResult(Process process, StreamWriter writer, Task<string> stderr, int id, CancellationToken cancellation)

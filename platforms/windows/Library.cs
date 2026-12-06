@@ -37,6 +37,10 @@ namespace Margin
         public ApiConnection OpenAiCompatible { get; set; }
         public ApiConnection AnthropicCompatible { get; set; }
         public Dictionary<string, string> ReasoningEffort { get; set; }
+        public Dictionary<string, string> ApiAccountNames { get; set; }
+        public Dictionary<string, Dictionary<string, ModelTestResult>> ModelTests { get; set; }
+        public Dictionary<string, string> MigratedApiAccounts { get; set; }
+        public List<string> DisabledCliProviders { get; set; }
         public List<AnswerAccount> Accounts { get; set; }
         public AnswerRoute PrimaryRoute { get; set; }
         public List<AnswerRoute> FallbackRoutes { get; set; }
@@ -45,6 +49,10 @@ namespace Margin
         public Dictionary<string, string> Shortcuts { get; set; }
         internal AnswerAccount RoutedAccount;
         internal string RoutedModel;
+        internal string RoutedEffort;
+        internal string ProbeInstructions;
+        internal bool BufferedModelProbe;
+        internal ReplyMeasurement Measurement;
         public bool Search { get; set; }
         public bool ExcludeFromCapture { get; set; }
         public bool CommunicationsAudio { get; set; }
@@ -64,7 +72,11 @@ namespace Margin
 
         public Settings()
         {
+            ApiAccountNames = new Dictionary<string, string>();
+            ModelTests = new Dictionary<string, Dictionary<string, ModelTestResult>>();
             Accounts = new List<AnswerAccount>();
+            MigratedApiAccounts = new Dictionary<string, string>();
+            DisabledCliProviders = new List<string>();
             FallbackRoutes = new List<AnswerRoute>();
             Shortcuts = RishiShortcuts.Defaults();
             Provider = "Codex";
@@ -91,7 +103,7 @@ namespace Margin
         public string Effort()
         {
             string value;
-            return ReasoningEffort.TryGetValue(Provider, out value) ? value : "default";
+            return RoutedEffort ?? (ReasoningEffort.TryGetValue(Provider, out value) ? value : "default");
         }
 
         public string Model
@@ -125,7 +137,11 @@ namespace Margin
             copy.AnthropicCompatible = AnthropicCompatible.Snapshot();
             copy.ReasoningEffort = new Dictionary<string, string>(ReasoningEffort);
             copy.Shortcuts = new Dictionary<string, string>(Shortcuts);
+            copy.ApiAccountNames = new Dictionary<string, string>(ApiAccountNames);
+            copy.ModelTests = ModelTests.ToDictionary(entry => entry.Key, entry => new Dictionary<string, ModelTestResult>(entry.Value));
             copy.Accounts = Accounts.Select(account => account.Snapshot()).ToList();
+            copy.MigratedApiAccounts = new Dictionary<string, string>(MigratedApiAccounts);
+            copy.DisabledCliProviders = DisabledCliProviders.ToList();
             copy.PrimaryRoute = PrimaryRoute == null ? null : PrimaryRoute.Snapshot();
             copy.FallbackRoutes = FallbackRoutes.Select(route => route.Snapshot()).ToList();
             return copy;
@@ -137,6 +153,8 @@ namespace Margin
         public string Id { get; set; }
         public string Name { get; set; }
         public string Text { get; set; }
+        public bool IsImage { get; set; }
+        public PdfReferencePage[] PdfPages { get; set; }
     }
 
     public sealed class Answer
@@ -228,7 +246,8 @@ namespace Margin
 
         public void Add(Note note)
         {
-            Write(Path.Combine(Root, "notes", note.Id + ".json"), note);
+            try { Write(Path.Combine(Root, "notes", note.Id + ".json"), note); }
+            catch { RemoveDocumentAssets(note); throw; }
             Notes.Add(note);
             Notes.Sort((left, right) => StringComparer.CurrentCultureIgnoreCase.Compare(left.Name, right.Name));
         }
@@ -245,6 +264,7 @@ namespace Margin
         {
             File.Delete(Path.Combine(Root, "notes", note.Id + ".json"));
             Notes.Remove(note);
+            RemoveDocumentAssets(note);
         }
 
         public void Remove(Answer answer)
@@ -257,28 +277,53 @@ namespace Margin
         {
             if (new FileInfo(path).Length > 35 * 1024 * 1024) throw new InvalidDataException("Choose a file smaller than 35 MB.");
             string extension = Path.GetExtension(path).ToLowerInvariant();
+            var note = new Note { Id = Guid.NewGuid().ToString("N"), Name = Path.GetFileName(path) };
             string text;
-            switch (extension)
+            try
             {
-                case ".docx":
-                case ".pptx":
-                    text = await Task.Run(() => ReadOffice(path, extension), cancellation);
-                    break;
-                case ".pdf":
-                    text = await ReadPdf(path, cancellation);
-                    break;
-                case ".txt":
-                case ".md":
-                case ".csv":
-                case ".tsv":
-                    text = await Task.Run(() => File.ReadAllText(path), cancellation);
-                    break;
-                default: throw new InvalidDataException("Choose a PDF, Word document, PowerPoint, Markdown, CSV, TSV or plain text file.");
+                switch (extension)
+                {
+                    case ".docx":
+                    case ".pptx":
+                        text = await Task.Run(() => ReadOffice(path, extension), cancellation);
+                        break;
+                    case ".doc":
+                        text = await ReadLegacyWord(path, cancellation);
+                        break;
+                    case ".pdf":
+                        note.PdfPages = await ReadPdfPages(path, cancellation);
+                        text = string.Join("\n\n", note.PdfPages.Where(page => page.Text.Length > 0)
+                            .Select(page => "Page " + page.Number + "\n" + page.Text));
+                        File.Copy(path, DocumentAsset(note, ".pdf"));
+                        break;
+                    case ".png":
+                    case ".jpg":
+                    case ".jpeg":
+                    case ".bmp":
+                    case ".tif":
+                    case ".tiff":
+                        note.IsImage = true;
+                        string copy = DocumentAsset(note, ".image.jpg");
+                        await Task.Run(() => SaveReferenceImage(path, copy), cancellation);
+                        text = await ScreenCapture.ReadText(copy, Work, cancellation);
+                        break;
+                    case ".txt":
+                    case ".md":
+                    case ".csv":
+                    case ".tsv":
+                        text = await Task.Run(() => File.ReadAllText(path), cancellation);
+                        break;
+                    default: throw new InvalidDataException("This document or image format is not supported.");
+                }
+                note.Text = (text ?? "").Replace("\0", "").Trim();
+                if (note.Text.Length == 0 && !note.IsImage && note.PdfPages == null)
+                    throw new InvalidDataException("No text was found in this document.");
+                if (note.Text.Length > MaxNoteChars)
+                    throw new InvalidDataException("Split this file into smaller documents before importing it.");
+                cancellation.ThrowIfCancellationRequested();
+                return note;
             }
-            text = (text ?? "").Replace("\0", "").Trim();
-            if (text.Length == 0) throw new InvalidDataException("No selectable text was found. Import a text copy if this file contains scans or images.");
-            if (text.Length > MaxNoteChars) throw new InvalidDataException("Split this file into smaller notes before importing it.");
-            return new Note { Id = Guid.NewGuid().ToString("N"), Name = Path.GetFileName(path), Text = text };
+            catch { RemoveDocumentAssets(note); throw; }
         }
 
         private static string ReadOffice(string path, string extension)
@@ -315,18 +360,6 @@ namespace Margin
         {
             Match number = Regex.Match(name, @"(\d+)\.xml$");
             return number.Success ? int.Parse(number.Groups[1].Value) : 0;
-        }
-
-        private async Task<string> ReadPdf(string path, CancellationToken cancellation)
-        {
-            string python = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "pdf", "python.exe");
-            if (!File.Exists(python))
-                throw new InvalidOperationException("PDF import is missing. Open Install Rishi to repair this copy automatically.");
-            string script = "from pypdf import PdfReader\nimport sys\nfor i,page in enumerate(PdfReader(sys.argv[1]).pages,1):\n text=page.extract_text() or ''\n if text.strip(): print('Page '+str(i)+'\\n'+text+'\\n')";
-            var result = await Cli.Run(python, new[] { "-I", "-B", "-X", "utf8", "-c", script, path }, Work, null, cancellation);
-            if (result.Code != 0)
-                throw new InvalidDataException("PDF text could not be extracted. Check if the file opens and uses selectable text.");
-            return result.Output;
         }
 
         private sealed class Excerpt

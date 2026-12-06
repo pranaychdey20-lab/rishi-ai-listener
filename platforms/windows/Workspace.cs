@@ -22,12 +22,11 @@ namespace Margin
         private string currentPage = "Listen", draft = "", importStatus = "";
         private string[] codexModels = { "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6-luna" };
         private Button listenButton, screenshotButton, askButton, reopenButton;
-        private ComboBox modelPicker;
         private TextBox questionInput;
         private TextBlock captureStatus;
         private TextBlock listenButtonCaption;
         private Answer selectedAnswer;
-        private bool updatingModels, importing, showEarlierAnswers;
+        private bool importing, showEarlierAnswers;
 
         public Workspace(Desktop desktop, Library library)
         {
@@ -53,7 +52,7 @@ namespace Margin
             var rail = View.Paint(View.Layout(View.Fill, View.Auto), Panel.BackgroundProperty, "Night");
             var navigation = new StackPanel { Margin = new Thickness(13, 17, 13, 12), VerticalAlignment = VerticalAlignment.Top };
             var glyphs = new[] { "\uE720", "\uE82D", "\uE8BD", "\uE713" };
-            var destinations = new[] { "Listen", "Lecture notes", "Answers", "Settings" };
+            var destinations = new[] { "Listen", "Relevant documents", "Answers", "Settings" };
             for (int index = 0; index < destinations.Length; index++)
             {
                 string destination = destinations[index];
@@ -156,25 +155,20 @@ namespace Margin
             return mark;
         }
 
-        private bool attemptedModelLoad;
+        private Task<string[]> codexCatalog;
 
-        private async void LoadModels()
+        private async Task<string[]> LoadCodexCatalog()
         {
-            if (attemptedModelLoad) return;
-            attemptedModelLoad = true;
-            using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8)))
+            using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12)))
             {
                 try
                 {
-                    string[] available = await Providers.CodexModels(library.Work, timeout.Token);
-                    if (available.Length > 0 && !desktop.Exiting)
-                    {
-                        codexModels = available;
-                        if (modelPicker != null && !modelPicker.IsKeyboardFocusWithin) FillModels();
-                    }
+                    var available = await Providers.CodexModels(library.Work, timeout.Token);
+                    if (available.Length > 0) codexModels = available;
                 }
-                catch (Exception) { /* The editable picker also supports older CLI releases. */ }
+                catch (Exception) { /* The manual model ID field is available when discovery fails. */ }
             }
+            return codexModels;
         }
 
         public void Navigate(string destination)
@@ -197,13 +191,12 @@ namespace Margin
             }
             desktop.RecordShortcut(null);
             listenButton = screenshotButton = askButton = reopenButton = null;
-            modelPicker = null;
             captureStatus = null;
             switch (destination)
             {
-                case "Lecture notes": page.Content = NotesPage(); break;
+                case "Relevant documents": page.Content = NotesPage(); break;
                 case "Answers": page.Content = AnswersPage(); break;
-                case "Settings": page.Content = SettingsPage(); LoadModels(); break;
+                case "Settings": page.Content = SettingsPage(); break;
                 default: page.Content = ListenPage(); break;
             }
             RefreshStatus();
@@ -211,7 +204,7 @@ namespace Margin
 
         public void RefreshStatus()
         {
-            headerStatus.Text = sidebarStatus.Text = desktop.Listening ? "Listening" : desktop.Busy ? "Preparing an answer" : "Ready · " + AnswerRoutes.Primary(library.Preferences).Provider;
+            headerStatus.Text = sidebarStatus.Text = desktop.Listening ? "Listening" : desktop.Busy ? "Preparing an answer" : "Ready · " + AnswerRoutes.AccountLabel(library.Preferences, AnswerRoutes.Primary(library.Preferences));
             if (listenButton != null)
             {
                 listenButtonCaption.Text = desktop.Listening ? "Stop listening" : "Start listening";
@@ -261,11 +254,12 @@ namespace Margin
             var composer = new StackPanel();
             composer.Children.Add(View.Text("Your question", 14, "Ink", true));
             questionInput = new TextBox { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 88, MaxHeight = 124,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Text = draft, Padding = new Thickness(15, 12, 15, 10) };
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Text = draft, FontSize = 14, Padding = new Thickness(15, 12, 15, 10) };
             var inputFrame = new Grid { Margin = new Thickness(0, 10, 0, 0) };
-            var placeholder = View.Text("Type your question here…", 14, "Secondary");
+            var placeholder = View.Text("Type your question here…", questionInput.FontSize, "Secondary");
             placeholder.IsHitTestVisible = false;
-            placeholder.Margin = new Thickness(16, 13, 0, 0);
+            placeholder.VerticalAlignment = VerticalAlignment.Top;
+            placeholder.Margin = new Thickness(18, 13, 17, 0);
             placeholder.Visibility = draft.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
             inputFrame.Children.Add(questionInput);
             inputFrame.Children.Add(placeholder);
@@ -287,7 +281,7 @@ namespace Margin
             View.Paint(askButton, Control.BackgroundProperty, "Copper");
             DockPanel.SetDock(askButton, Dock.Right);
             actions.Children.Add(askButton);
-            string provider = library.Preferences.Provider + " · " + (string.IsNullOrWhiteSpace(library.Preferences.Model) ? "CLI default" : library.Preferences.Model);
+            string provider = AnswerRoutes.Label(library.Preferences, AnswerRoutes.Primary(library.Preferences));
             var defaults = View.Text(provider, 12, "Secondary");
             defaults.VerticalAlignment = VerticalAlignment.Center;
             var providerPill = View.Card(defaults, "Paper", new Thickness(12, 5, 12, 5), 16);
@@ -318,7 +312,7 @@ namespace Margin
             var source = View.Card(AudioSourcePicker(), "Surface", new Thickness(20, 11, 20, 11), 14);
             View.Pad(source, 13);
             stack.Children.Add(source);
-            var noteCount = View.Text(library.Notes.Count == 0 ? "Add lecture notes to give your answers context." : library.Notes.Count + (library.Notes.Count == 1 ? " lecture note ready to use." : " lecture notes ready to use."), 12, "Secondary");
+            var noteCount = View.Text(library.Notes.Count == 0 ? "Add relevant documents to give your answers context." : library.Notes.Count + (library.Notes.Count == 1 ? " document ready to use." : " documents ready to use."), 12, "Secondary");
             View.Pad(noteCount, 9);
             stack.Children.Add(noteCount);
             if (!desktop.HotkeysActive) { var notice = View.Text("Global shortcuts are unavailable. Use the controls here or in the tray menu.", 12, "Secondary"); View.Pad(notice, 8); stack.Children.Add(notice); }
@@ -381,13 +375,13 @@ namespace Margin
         private UIElement NotesPage()
         {
             var stack = PageStack();
-            stack.Children.Add(Heading("Lecture notes", "Imported notes are available for every question on this device."));
+            stack.Children.Add(Heading("Relevant documents", "Rishi uses relevant text and images from the files you import."));
             var add = View.Button(importing ? "Importing…" : "Import files", ImportNotes, "Primary");
             add.IsEnabled = !importing;
             add.HorizontalAlignment = HorizontalAlignment.Left;
             View.Pad(add, 19);
             stack.Children.Add(add);
-            var formats = View.Text("PDF, Word, PowerPoint, Markdown, plain text, CSV and TSV", 12, "Secondary");
+            var formats = View.Text("PDF, Word (.docx, .doc), PowerPoint, Markdown, plain text, CSV, TSV, and images (PNG, JPEG, BMP, TIFF)", 12, "Secondary");
             View.Pad(formats, 8);
             stack.Children.Add(formats);
             if (importStatus.Length > 0)
@@ -398,7 +392,7 @@ namespace Margin
             }
             if (library.Notes.Count == 0)
             {
-                var empty = View.Card(View.Text("Import a text-based file to start building your library.", 14, "Secondary"));
+                var empty = View.Card(View.Text("Import documents or images to use as references.", 14, "Secondary"));
                 View.Pad(empty, 20);
                 stack.Children.Add(empty);
             }
@@ -410,13 +404,17 @@ namespace Margin
                 {
                     try { library.Remove(item); importStatus = "Removed " + item.Name + "."; }
                     catch (Exception error) { importStatus = error.Message; }
-                    Navigate("Lecture notes");
+                    Navigate("Relevant documents");
                 }, "Quiet");
                 DockPanel.SetDock(remove, Dock.Right);
                 row.Children.Add(remove);
                 var label = View.Text(note.Name, 14, "Ink", true);
                 label.VerticalAlignment = VerticalAlignment.Center;
-                row.Children.Add(label);
+                var fileLabel = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                fileLabel.Children.Add(label);
+                if (System.IO.Path.GetExtension(note.Name).Equals(".pdf", StringComparison.OrdinalIgnoreCase) && note.PdfPages == null)
+                    fileLabel.Children.Add(View.Text("Reimport this PDF to use its images.", 12, "Secondary"));
+                row.Children.Add(fileLabel);
                 var card = View.Card(row, "Surface", new Thickness(13, 7, 8, 7), 8);
                 View.Pad(card, 8);
                 stack.Children.Add(card);
@@ -426,12 +424,12 @@ namespace Margin
 
         private async void ImportNotes()
         {
-            var picker = new OpenFileDialog { Title = "Import lecture notes", Multiselect = true,
-                Filter = "Lecture notes|*.pdf;*.docx;*.pptx;*.md;*.txt;*.csv;*.tsv" };
+            var picker = new OpenFileDialog { Title = "Import relevant documents", Multiselect = true,
+                Filter = "Relevant documents|*.pdf;*.docx;*.doc;*.pptx;*.md;*.txt;*.csv;*.tsv;*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff" };
             if (picker.ShowDialog(this) != true) return;
             importing = true;
             importStatus = "";
-            Navigate("Lecture notes");
+            Navigate("Relevant documents");
             var reports = new List<string>();
             int count = 0;
             foreach (string file in picker.FileNames)
@@ -439,7 +437,13 @@ namespace Margin
                 try
                 {
                     using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35)))
-                        library.Add(await library.ReadNote(file, timeout.Token));
+                    {
+                        var imported = await library.ReadNote(file, timeout.Token);
+                        var previous = imported.PdfPages == null ? null : library.Notes.FirstOrDefault(note =>
+                            note.PdfPages == null && note.Name.Equals(imported.Name, StringComparison.OrdinalIgnoreCase));
+                        library.Add(imported);
+                        if (previous != null) library.Remove(previous);
+                    }
                     count++;
                 }
                 catch (Exception error) { reports.Add(System.IO.Path.GetFileName(file) + " — " + error.Message); }
@@ -447,7 +451,7 @@ namespace Margin
             importing = false;
             if (count > 0) reports.Insert(0, "Imported " + count + (count == 1 ? " file." : " files."));
             importStatus = string.Join("\n", reports);
-            if (currentPage == "Lecture notes") Navigate(currentPage);
+            if (currentPage == "Relevant documents") Navigate(currentPage);
         }
 
         private UIElement AnswersPage()
@@ -725,212 +729,14 @@ namespace Margin
             var promptCard = View.Card(prompt);
             View.Pad(promptCard, 19);
             stack.Children.Add(promptCard);
-            var model = new StackPanel();
-            model.Children.Add(View.Text("Answer provider", 15, "Ink", true));
-            var picker = new ComboBox { ItemsSource = new[] { "Codex", "Claude", "OpenAI API", "Claude API", "Groq API", "OpenAI-compatible API", "Anthropic-compatible API" }, SelectedItem = library.Preferences.Provider };
-            AutomationProperties.SetName(picker, "Answer provider");
-            View.Pad(picker, 7);
-            model.Children.Add(picker);
-            var modelLabel = View.Text("Model", 13, "Ink", true);
-            View.Pad(modelLabel, 11);
-            model.Children.Add(modelLabel);
-            modelPicker = new ComboBox { IsEditable = true, IsTextSearchEnabled = false };
-            AutomationProperties.SetName(modelPicker, "Model identifier");
-            View.Pad(modelPicker, 6);
-            model.Children.Add(modelPicker);
-            FillModels();
-            modelPicker.SelectionChanged += (sender, args) =>
-            {
-                if (!updatingModels && modelPicker.SelectedItem is string) SaveModel((string)modelPicker.SelectedItem);
-            };
-            modelPicker.LostKeyboardFocus += (sender, args) =>
-            {
-                if (!updatingModels && modelPicker != null && modelPicker.IsEditable && !modelPicker.IsKeyboardFocusWithin) SaveModel(modelPicker.Text);
-            };
-            modelPicker.KeyUp += (sender, args) => { if (args.Key == Key.Enter && modelPicker.IsEditable) SaveModel(modelPicker.Text); };
-            var accountStatus = View.Text("", 12, "Secondary");
-            var account = new WrapPanel();
-            var signIn = View.Button("", () =>
-            {
-                try
-                {
-                    bool claude = library.Preferences.Provider == "Claude";
-                    string cli = Cli.Find(claude ? "claude" : "codex");
-                    if (cli == null) throw new InvalidOperationException("Run the Rishi installer to add the provider CLI.");
-                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(cli, claude ? "auth login" : "login")
-                    { UseShellExecute = true, WorkingDirectory = library.Work });
-                    accountStatus.Text = "Complete sign-in in your browser. Rishi will use that login on the next request.";
-                }
-                catch (Exception error) { accountStatus.Text = error.Message; }
-            });
-            account.Children.Add(signIn);
-            var key = new PasswordBox { Width = 240, MaxLength = 512, Padding = new Thickness(8), Margin = new Thickness(0, 0, 8, 0) };
-            View.Paint(key, Control.BackgroundProperty, "Field");
-            View.Paint(key, Control.ForegroundProperty, "Ink");
-            View.Paint(key, Control.BorderBrushProperty, "Edge");
-            AutomationProperties.SetName(key, "API key");
-            account.Children.Add(key);
-            var endpointPanel = new StackPanel();
-            var endpointLabel = View.Text("API base URL", 13, "Ink", true);
-            View.Pad(endpointLabel, 11);
-            endpointPanel.Children.Add(endpointLabel);
-            var endpointBox = new TextBox { MaxLength = 2048, Padding = new Thickness(8) };
-            AutomationProperties.SetName(endpointBox, "API base URL");
-            View.Pad(endpointBox, 6);
-            endpointPanel.Children.Add(endpointBox);
-            var endpointHint = View.Text("Include the version path from your provider, such as /v1.", 12, "Secondary");
-            View.Pad(endpointHint, 5);
-            endpointPanel.Children.Add(endpointHint);
-            var bearer = Option("Use Bearer authentication", false, ignored => { });
-            View.Pad(bearer, 7);
-            endpointPanel.Children.Add(bearer);
-            var responsesApi = Option("Use Responses API", false, ignored => { });
-            View.Pad(responsesApi, 7);
-            endpointPanel.Children.Add(responsesApi);
-            model.Children.Add(endpointPanel);
-
-            var reasoningPanel = new StackPanel();
-            var reasoningLabel = View.Text("Reasoning effort", 13, "Ink", true);
-            View.Pad(reasoningLabel, 11);
-            reasoningPanel.Children.Add(reasoningLabel);
-            var effort = new ComboBox
-            {
-                ItemsSource = new[] { new KeyValuePair<string, string>("default", "Default"),
-                    new KeyValuePair<string, string>("low", "Low"), new KeyValuePair<string, string>("medium", "Medium"),
-                    new KeyValuePair<string, string>("high", "High") },
-                DisplayMemberPath = "Value", SelectedValuePath = "Key"
-            };
-            AutomationProperties.SetName(effort, "Reasoning effort");
-            View.Pad(effort, 6);
-            reasoningPanel.Children.Add(effort);
-            var reasoningHint = View.Text("Use Low on reasoning models for shorter waits. Higher effort can take longer.", 12, "Secondary");
-            View.Pad(reasoningHint, 5);
-            reasoningPanel.Children.Add(reasoningHint);
-            model.Children.Add(reasoningPanel);
-            bool loadingEffort = false;
-            effort.SelectionChanged += (sender, args) =>
-            {
-                if (loadingEffort || args.AddedItems.Count == 0) return;
-                library.Preferences.ReasoningEffort[library.Preferences.Provider] = ((KeyValuePair<string, string>)args.AddedItems[0]).Key;
-                StoreSettings();
-            };
-
-            Button refresh = null, saveEndpoint = null;
-            Func<bool, Task> configure = async discover =>
-            {
-                var prefs = library.Preferences;
-                string provider = prefs.Provider;
-                if (!ApiProvider.IsApi(provider)) return;
-                var custom = prefs.Connection(provider);
-                string value = key.Password.Trim();
-                bool useBearer = custom != null && bearer.IsChecked == true;
-                bool useResponses = provider == "OpenAI-compatible API" && (responsesApi.IsChecked == true ||
-                    endpointBox.Text.Trim().TrimEnd('/').EndsWith("/responses", StringComparison.OrdinalIgnoreCase));
-                refresh.IsEnabled = saveEndpoint.IsEnabled = false;
-                if (discover) accountStatus.Text = "Fetching models…";
-                try
-                {
-                    var endpoint = ApiProvider.Endpoint(provider, custom == null ? null : endpointBox.Text);
-                    string[] models = null;
-                    if (discover)
-                    {
-                        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25)))
-                            models = await ApiProvider.Discover(provider, endpoint, useBearer,
-                                value.Length == 0 ? ApiProvider.ReadKey(provider, endpoint) : value, timeout.Token);
-                        if (models.Length == 0) throw new InvalidOperationException("No models were returned. Save the endpoint and enter a model ID if you have one.");
-                    }
-                    if (value.Length > 0) ApiProvider.SaveKey(provider, value, endpoint);
-                    if (custom != null)
-                    {
-                        if (custom.Endpoint != endpoint.AbsoluteUri && models == null) custom.Models = null;
-                        custom.Endpoint = endpoint.AbsoluteUri;
-                        custom.Bearer = useBearer;
-                        custom.Responses = useResponses;
-                        if (models != null)
-                        {
-                            custom.Models = models;
-                            if (!models.Contains(custom.Model)) custom.Model = models[0];
-                        }
-                    }
-                    else if (provider == "Groq API")
-                    {
-                        prefs.GroqApiModels = models;
-                        if (!models.Contains(prefs.GroqApiModel)) prefs.GroqApiModel = models[0];
-                    }
-                    else if (provider == "Claude API")
-                    {
-                        prefs.ClaudeApiModels = models;
-                        if (!models.Contains(prefs.ClaudeApiModel)) prefs.ClaudeApiModel = models[0];
-                    }
-                    else
-                    {
-                        prefs.OpenAiApiModels = models;
-                        if (!models.Contains(prefs.OpenAiApiModel)) prefs.OpenAiApiModel = models[0];
-                    }
-                    StoreSettings();
-                    if (provider == prefs.Provider)
-                    {
-                        key.Clear();
-                        if (custom != null)
-                        {
-                            endpointBox.Text = custom.Endpoint;
-                            responsesApi.IsChecked = useResponses;
-                        }
-                        if (modelPicker != null) FillModels();
-                        accountStatus.Text = discover ? models.Length + " models available." : "Endpoint saved. Choose or enter a model ID.";
-                    }
-                }
-                catch (OperationCanceledException) { if (provider == prefs.Provider) accountStatus.Text = "The model request timed out. Try again."; }
-                catch (System.Net.Http.HttpRequestException) { if (provider == prefs.Provider) accountStatus.Text = "Could not reach the API endpoint. Check the URL and network."; }
-                catch (Exception error) { if (provider == prefs.Provider) accountStatus.Text = error.Message; }
-                finally { refresh.IsEnabled = saveEndpoint.IsEnabled = true; }
-            };
-            refresh = View.Button("Fetch models", async () => await configure(true));
-            saveEndpoint = View.Button("Save endpoint", async () => await configure(false), "Quiet");
-            saveEndpoint.Margin = new Thickness(7, 0, 0, 0);
-            account.Children.Add(refresh);
-            account.Children.Add(saveEndpoint);
-            Action showAccount = () =>
-            {
-                var prefs = library.Preferences;
-                string provider = prefs.Provider;
-                var custom = prefs.Connection(provider);
-                bool api = ApiProvider.IsApi(provider);
-                key.Visibility = refresh.Visibility = api ? Visibility.Visible : Visibility.Collapsed;
-                endpointPanel.Visibility = saveEndpoint.Visibility = custom != null ? Visibility.Visible : Visibility.Collapsed;
-                bearer.Visibility = provider == "Anthropic-compatible API" ? Visibility.Visible : Visibility.Collapsed;
-                bearer.IsChecked = custom != null && custom.Bearer;
-                responsesApi.Visibility = provider == "OpenAI-compatible API" ? Visibility.Visible : Visibility.Collapsed;
-                responsesApi.IsChecked = custom != null && custom.Responses;
-                endpointBox.Text = custom == null ? "" : custom.Endpoint ?? "";
-                signIn.Visibility = api ? Visibility.Collapsed : Visibility.Visible;
-                signIn.Content = provider == "Claude" ? "Sign in to Claude" : "Sign in to ChatGPT";
-                loadingEffort = true;
-                effort.SelectedValue = prefs.Effort();
-                loadingEffort = false;
-                key.Clear();
-                accountStatus.Text = custom != null ? "Keys are optional for local servers. If model discovery is unavailable, save the endpoint and type the model ID."
-                    : api ? "Enter your API key and fetch models, or leave it blank to use your saved key." : "";
-            };
-            picker.SelectionChanged += (sender, args) =>
-            {
-                library.Preferences.Provider = (string)picker.SelectedItem;
-                StoreSettings();
-                FillModels();
-                showAccount();
-                RefreshStatus();
-            };
-            showAccount();
-            View.Pad(account, 10);
-            View.Pad(accountStatus, 6);
-            model.Children.Add(account);
-            model.Children.Add(accountStatus);
-            var modelsCard = View.Card(model);
-            View.Pad(modelsCard, 12);
-            stack.Children.Add(modelsCard);
-            var routes = RoutingSettings();
-            View.Pad(routes, 12);
-            stack.Children.Add(routes);
+            Action refreshAnswering;
+            var answering = RoutingSettings(out refreshAnswering);
+            var providers = ProviderSettings(refreshAnswering);
+            refreshAnswering();
+            View.Pad(providers, 12);
+            stack.Children.Add(providers);
+            View.Pad(answering, 12);
+            stack.Children.Add(answering);
             var shortcuts = ShortcutSettings();
             View.Pad(shortcuts, 12);
             stack.Children.Add(shortcuts);
@@ -938,7 +744,9 @@ namespace Margin
             var capture = new StackPanel();
             capture.Children.Add(Option("Notes first, with background knowledge", library.Preferences.NotesWithBackground,
                 enabled => { library.Preferences.NotesWithBackground = enabled; StoreSettings(); }));
-            capture.Children.Add(Option("Enable web search", library.Preferences.Search, enabled => { library.Preferences.Search = enabled; StoreSettings(); }));
+            var search = Option("Enable web search", library.Preferences.Search, enabled => { library.Preferences.Search = enabled; StoreSettings(); });
+            View.Pad(search, 10);
+            capture.Children.Add(search);
             var exclude = Option("Exclude Rishi windows from screen capture", library.Preferences.ExcludeFromCapture, enabled =>
             {
                 library.Preferences.ExcludeFromCapture = enabled;
@@ -1045,31 +853,6 @@ namespace Margin
             check.Checked += (sender, args) => changed(true);
             check.Unchecked += (sender, args) => changed(false);
             return check;
-        }
-
-        private void FillModels()
-        {
-            updatingModels = true;
-            var prefs = library.Preferences;
-            modelPicker.IsEditable = !ApiProvider.IsApi(prefs.Provider) || ApiProvider.IsCustom(prefs.Provider);
-            modelPicker.ItemsSource = ApiProvider.IsApi(prefs.Provider) ? prefs.ApiModels : prefs.Provider == "Claude" ? new[] { "haiku", "sonnet", "opus" } : codexModels;
-            modelPicker.SelectedItem = prefs.Model;
-            if (modelPicker.IsEditable) modelPicker.Text = prefs.Model ?? "";
-            updatingModels = false;
-        }
-
-        private void SaveModel(string text)
-        {
-            string value = (text ?? "").Trim();
-            if (value == library.Preferences.Model) return;
-            var custom = library.Preferences.Connection(library.Preferences.Provider);
-            if (custom != null) custom.Model = value;
-            else if (library.Preferences.Provider == "OpenAI API") library.Preferences.OpenAiApiModel = value;
-            else if (library.Preferences.Provider == "Claude API") library.Preferences.ClaudeApiModel = value;
-            else if (library.Preferences.Provider == "Groq API") library.Preferences.GroqApiModel = value;
-            else if (library.Preferences.Provider == "Claude") library.Preferences.ClaudeModel = value;
-            else library.Preferences.CodexModel = value;
-            StoreSettings();
         }
 
         internal static bool KeyGestureMatches(KeyEventArgs args, string chord)

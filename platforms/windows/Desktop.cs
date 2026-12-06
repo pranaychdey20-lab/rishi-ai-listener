@@ -527,14 +527,14 @@ namespace Margin
                             string priorAnswers = settings.IncludeAnswersInContext ? library.AnswerContext(session, question, id) : "";
                             string context = notes.Length == 0 ? "" : await Task.Run(() => Library.Context(notes, question, history), job.Token);
                             if (!Current(job)) return;
-                            main = await AnswerWithRoutes(job, settings, source, question, context, history, priorAnswers, screenshot);
+                            main = await AnswerWithRoutes(job, settings, source, question, context, history, priorAnswers, screenshot, notes);
                             if (!Current(job)) return;
                         }
                         string body = local ?? main.Body;
                         var answer = new Answer { Id = id, Created = revision == null ? DateTime.UtcNow : revision.Created, Source = source,
                             Question = source == "Screenshot" ? "Question from screenshot" : question, Body = body,
                             SessionId = session.Id, Provider = local != null ? "Rishi" : main.Route.Provider,
-                            Model = local != null ? "Lecture notes" : main.Label };
+                            Model = local != null ? "Relevant documents" : main.Label };
                         job.Token.ThrowIfCancellationRequested();
 
                         if (spoken) shownQuestion = answer;
@@ -599,16 +599,21 @@ namespace Margin
         }
 
         private async Task<ModelReply> AnswerWithRoutes(Request job, Settings settings, string source, string question,
-            string context, string history, string priorAnswers, string screenshot)
+            string context, string history, string priorAnswers, string screenshot, Note[] notes)
         {
             var primary = AnswerRoutes.Primary(settings);
+            if (string.IsNullOrWhiteSpace(primary.Model))
+                throw new InvalidOperationException("Choose a tested model in Settings under Answering models.");
             var chain = AnswerRoutes.Chain(settings, primary);
             var started = new Dictionary<string, ModelReply>();
+            var references = new Lazy<Task<DocumentImage[]>>(() => notes.Any(note => note.IsImage || note.PdfPages != null)
+                ? Task.Run(() => library.ReferenceImages(notes, question, context, job.Token), job.Token)
+                : Task.FromResult(new DocumentImage[0]));
             Func<AnswerRoute, ModelReply> start = route =>
             {
                 var reply = new ModelReply(route, AnswerRoutes.Label(settings, route));
                 started.Add(route.Key, reply);
-                reply.Running = RunReply(job, settings, reply, source, question, context, history, priorAnswers, screenshot);
+                reply.Running = RunReply(job, settings, reply, source, question, context, history, priorAnswers, screenshot, references);
                 return reply;
             };
 
@@ -649,7 +654,7 @@ namespace Margin
         }
 
         private Task RunReply(Request job, Settings settings, ModelReply reply, string source, string question,
-            string context, string history, string priorAnswers, string screenshot)
+            string context, string history, string priorAnswers, string screenshot, Lazy<Task<DocumentImage[]>> references)
         {
             return Task.Run(async () =>
             {
@@ -658,6 +663,7 @@ namespace Margin
                     job.Token.ThrowIfCancellationRequested();
                     var selected = AnswerRoutes.Resolve(settings, reply.Route);
                     bool web = selected.Search && (!ApiProvider.IsApi(selected.Provider) || ApiProvider.SupportsWebSearch(selected.Provider));
+                    var images = ApiProvider.CanTryReferenceImages(selected) && ModelTesting.CanUseVision(settings, reply.Route) ? await references.Value.ConfigureAwait(false) : null;
                     string prompt = Providers.Prompt(question, source, context, web, history, priorAnswers);
                     reply.Body = await Providers.Answer(selected, prompt, screenshot, library.Work, text =>
                     {
@@ -668,7 +674,7 @@ namespace Margin
                             {
                                 if (Current(job) && job.Main == reply && sticky.IsVisible) sticky.Display(reply.Label, reply.Partial, true);
                             }));
-                    }, job.Token).ConfigureAwait(false);
+                    }, job.Token, images == null || images.Length == 0 ? null : images).ConfigureAwait(false);
                 }
                 catch (Exception error) { reply.Error = error; }
             });
@@ -679,7 +685,7 @@ namespace Margin
             if (!System.Text.RegularExpressions.Regex.IsMatch(question.Trim(),
                 @"^(?:microphone:\s*|pc audio:\s*)?(?:(?:what|which) (?:documents|files|pdfs|notes) (?:(?:can (?:you|i)|you can|are) )?(?:refer(?:\s+(?:to|from))?|use|loaded|available|imported)(?: (?:right now|now|here))?|list (?:the |my )?(?:imported |available |loaded )?(?:documents|files|pdfs|notes))[?.!]*$",
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return null;
-            return notes.Length == 0 ? "There are no notes in the Lecture notes tab." :
+            return notes.Length == 0 ? "There are no files in Relevant documents." :
                 "I can refer to these imported files:\n\n" + string.Join("\n", notes.Select(note => "- " + note.Name));
         }
 
@@ -726,6 +732,7 @@ namespace Margin
         public void Dispose()
         {
             ReleaseSherpa();
+            Providers.ResetCodexConnection();
             WhisperWorker.Stop();
             Parakeet.Stop();
             timer.Stop();

@@ -65,6 +65,9 @@ namespace Margin
             var two = new AnswerRoute { AccountId = "two", Provider = "Groq API", Model = "example", Compare = true };
             var three = new AnswerRoute { AccountId = "one", Provider = "Groq API", Model = "other" };
             var routing = new Settings { FallbackRoutes = new[] { one.Snapshot(), two, two.Snapshot(), three }.ToList() };
+            Require(AnswerRoutes.Chain(routing, one).Length == 0, "Untested API fallbacks must stay out of the request chain.");
+            ModelTesting.Record(routing, two, false, true);
+            ModelTesting.Record(routing, three, false, true);
             Require(AnswerRoutes.Chain(routing, one).SequenceEqual(new[] { two, three }),
                 "Fallbacks must preserve order, distinguish accounts, and skip duplicate routes.");
             var library = new Library(Path.Combine(folder, "fixture", Guid.NewGuid().ToString("N")));

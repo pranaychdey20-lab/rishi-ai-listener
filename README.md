@@ -28,10 +28,20 @@ Rishi is a voice-first AI assistant designed to provide instant, intelligent res
 
 Powered by existing large language models through API and CLI integrations, Rishi brings AI assistance closer to everyday conversations through a modern, minimalistic listening interface.
 
+## 🌟 New in Rishi 2.0
+
+On Windows, **AI providers** is where you connect accounts and find working models. **Answering models** is where you choose who answers. The macOS builds continue to use the existing provider settings and receive the shared prompt and release updates.
+
+- **Make each connection yours.** Give each API account a name, even when two accounts use the same provider or API format. Add a compatible endpoint or connect Codex CLI and Claude Code from Settings. Rishi's Codex profile is separate from the Codex desktop app, so connect it once inside Rishi.
+- **See what actually works.** Expand an account and use **Test selected** or **Test all models**. A passing text test adds the model to Answering models automatically. **Text+vision** means the model also passed the image test. Tests count toward your provider quota.
+- **Pick a model by measured response time.** The model menus show the account name, capability, and time to first visible text at Low or provider-default reasoning. **Measure speed** also shows completion time and, when available, output rate. The measurement includes your connection and provider gateway.
+- **Choose how each model answers.** Set reasoning for the main model and each fallback individually where supported. Rishi tries fallbacks in order when a provider hits a usage limit. Turn on **Multiple replies** to see the main answer and up to three opted-in fallbacks side by side.
+- **Bring your own reference library.** **Relevant documents** supports PDFs, Word, PowerPoint, Markdown, text, CSV, TSV, and images. Rishi searches text first and sends relevant visuals to a vision model when the question calls for them. Reimport older PDFs to make their visuals available. Legacy `.doc` import uses an installed copy of Microsoft Word.
+
 ## ✨ What you get
 
 - Real-time voice listening and intelligent responses.
-- **API or CLI, your choice.** Paste an OpenAI or Claude API key and every model your account can use appears in a dropdown. Or sign in to ChatGPT (Codex CLI) or Claude (Claude Code) from Settings.
+- **API or CLI, your choice.** Connect a provider in Settings using an API key, or sign in with Codex CLI or Claude Code.
 - **Live transcript** with Sherpa-ONNX Nemotron, and **accurate transcription** with Whisper Large v3 Turbo (CUDA on NVIDIA, Metal on Apple silicon).
 - **Parakeet TDT 0.6B** (Windows, optional): English transcription on any graphics card through ONNX Runtime DirectML, about 55-68x real time on an RTX 5060 and more accurate than Whisper on an Indian-accented lecture test (2.0% vs 2.8% word errors).
 - **Voice models in Settings** (Windows): pick the engine (Whisper, or ONNX models: Nemotron for live text through Sherpa-ONNX, or Parakeet through ONNX Runtime), see each model's speed and size, install it, or delete it from the computer completely. Models that are not installed stay grey. With Parakeet, **Show live words while listening** (on by default) re-reads the last seconds every 1.5 s, so the words appear as you speak, like Nemotron; the whole question is read once more when you stop.
@@ -41,7 +51,7 @@ Powered by existing large language models through API and CLI integrations, Rish
 ## 🧠 How it works
 
 1. Rishi listens to system audio, your microphone, or both, and transcribes on your device.
-2. You stop and ask. The question, plus an optional screenshot and your lecture notes, goes to the provider you picked.
+2. You stop and ask. Rishi sends the question, any requested screenshot, and relevant excerpts from your imported documents to the selected provider.
 3. The answer appears as a floating card, with worked steps, tables and LaTeX.
 
 ## 🚀 Install
@@ -55,7 +65,7 @@ Download the one-file installer for your system from the [latest release](https:
 
 The installer fetches the **latest build** and sets up PDF import, Codex, Claude Code, Whisper, and Nemotron during installation. Windows users can add the optional Parakeet model in Settings. Each download stays with the app and is verified before use.
 
-**Already using Rishi?** Open **Settings → Check for updates**. Rishi updates the current folder and reopens when setup finishes. It keeps your notes, answers, settings, saved keys, and downloaded models. When a patch matches the installed version, Rishi downloads just the changed app files. The same release always includes a full installer for a new installation or an older copy. If your version predates the update button, quit Rishi and run the latest installer once. For a portable copy without an installer shortcut, pass its existing folder as the first argument to the Windows or macOS installer.
+**Already using Rishi?** Open **Settings → Check for updates**. Rishi updates the current folder and reopens when setup finishes. It keeps your notes, answers, settings, saved keys, and downloaded models. Updating from **v1.2.0** to **v2.0.0** uses the changed-files patch when it matches your installation. The same release includes the full installer for new installations and for copies that cannot use the patch. If your version predates the update button, quit Rishi and run the latest installer once. For a portable copy without an installer shortcut, pass its existing folder as the first argument to the Windows or macOS installer.
 
 - **Windows:** double-click the `.cmd`. Rishi installs to `%LOCALAPPDATA%\Rishi` with Start menu and Desktop shortcuts.
 - **macOS:** in Terminal run `chmod +x ~/Downloads/Rishi-Setup-Mac.command && ~/Downloads/Rishi-Setup-Mac.command`. Rishi installs to `~/Applications/Rishi`.
@@ -74,7 +84,9 @@ Open **Settings** to choose the provider and model, add an API key, or sign in t
 
 On Windows, tap **Left Alt** while Rishi is preparing or writing an answer to start listening for a new question. To correct the last transcript, edit it and press **Enter**. To dictate a correction, select the words, tap **Alt + Shift**, say the replacement, then tap **Alt + Shift** again. Change the shortcuts in **Settings → Keyboard shortcuts**.
 
-In **Settings → Model routing**, add named API accounts, pick the main model, and order the fallback chain. You can save multiple accounts from one provider. With **Multiple replies** enabled, select up to three fallback models to compare alongside the main answer. Saved comparisons are available in **Answers**.
+On Windows, manage accounts under **Settings → AI providers**, then choose the main model and fallbacks under **Answering models**. **Sign in again** opens a fresh CLI connection in your browser. **Test all models** checks the whole provider catalog, even when no rows are checked. You can hide passing models from the answer menus and show them again under their provider.
+
+Add PDFs or images in **Relevant documents**. Asking about a specific file and page helps Rishi find the right visual. Asking to compare visuals can include up to two pages or images. Image text recognized on the device can also help answer text-only requests.
 
 ### Build from source
 
@@ -87,7 +99,7 @@ On macOS bundles: `python platforms/macos/build.py`.
 
 ## 🔒 Privacy
 
-Speech transcription happens on your device. The provider you choose receives only the question, the screenshot if you asked for one, and relevant note excerpts. API keys are encrypted with Windows DPAPI or the macOS Keychain and are never stored in this repository.
+Speech transcription happens on your device. The provider you choose receives the question, relevant session context, and relevant text or images from your references. Screen questions also include a screenshot. API keys are encrypted with Windows DPAPI or the macOS Keychain and are never stored in this repository.
 
 ## 🗺️ Roadmap
 
