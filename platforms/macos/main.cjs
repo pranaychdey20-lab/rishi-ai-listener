@@ -7,8 +7,8 @@ const { access, readFile, writeFile, mkdtemp, rm, rename, stat } = require('node
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { createHash, randomUUID } = require('node:crypto');
-const { answer, executable } = require('./providers.cjs');
-const apiProvider = require('./api.cjs');
+const { createModelSettings, routeKey, limited } = require('./model-settings.cjs');
+const documents = require('./reference-documents.cjs');
 const { newSession, deleteSession, rememberQuestion, sessionContext } = require('./question-sessions.cjs');
 
 const bundleDir = path.resolve(process.execPath, '../../..');
@@ -30,7 +30,10 @@ const palette = require('./shared/palette.json');
 const instructions = fs.readFileSync(path.join(__dirname, 'shared/assistant-prompt.txt'), 'utf8').trim();
 const defaults = { theme: 'dark', provider: 'Codex', codexModel: 'gpt-6.2-sol', claudeModel: 'haiku',
   openAiApiModel: '', claudeApiModel: '', openAiApiModels: [], claudeApiModels: [],
-  audio: 'system', engine: 'Sherpa', search: false, overlays: false, answerPrompt: '', includeAnswersInContext: false };
+  audio: 'system', engine: 'Sherpa', search: false, overlays: false, answerPrompt: '', includeAnswersInContext: false,
+  notesWithKnowledge: false };
+const library = path.join(dataDir, 'references');
+const pdfReader = path.join(__dirname, 'bin', 'pdf-text');
 function load(file, fallback) {
   try { return JSON.parse(fs.readFileSync(path.join(dataDir, file), 'utf8')); }
   catch (error) { if (error.code === 'ENOENT') return fallback; throw error; }
@@ -46,7 +49,28 @@ let savingSessions = Promise.resolve();
 let deletingSession = false;
 answers = answers.filter(item => !sessionBook.deletedIds?.includes(item.sessionId));
 let workspace, listener, transcript, sticky, tray, recording, task, quitting = false, rendererReady = false;
-let dismissed = false, savingPreferences = Promise.resolve();
+let dismissed = false, savingPreferences = Promise.resolve(), savingNotes = Promise.resolve(), savingAnswers = Promise.resolve();
+let currentTranscript = '', comparisonWindows = [];
+const models = createModelSettings({ settings, load, save, tools, work, keychain: safeStorage,
+  notify: value => { send(workspace, { type: 'models', value }); status(); },
+  async makeProbe(vision) {
+    const folder = await mkdtemp(path.join(work, 'model-test-'));
+    const dispose = () => rm(folder, { recursive: true, force: true });
+    const image = path.join(folder, 'sample.jpg');
+    const color = Math.random() < .5 ? 'red' : 'blue';
+    try {
+      if (vision) {
+        const pixels = Buffer.alloc(48 * 48 * 4);
+        for (let at = 0; at < pixels.length; at += 4) {
+          pixels[at + (color === 'red' ? 2 : 0)] = 245;
+          pixels[at + 3] = 255;
+        }
+        await writeFile(image, nativeImage.createFromBitmap(pixels, { width: 48, height: 48 }).toJPEG(90));
+      }
+      return { folder, image, color, dispose };
+    } catch (error) { await dispose(); throw error; }
+  }
+});
 let lastError = '';
 const releaseRepo = 'pranaychdey20-lab/rishi-ai-listener';
 const updateInstaller = 'Rishi-Setup-Mac.command';
@@ -126,24 +150,17 @@ function updateSessions(update) {
   return operation;
 }
 
-function keyFile(provider) { return provider === 'Claude API' ? 'anthropic-key.bin.json' : 'openai-key.bin.json'; }
-function readKey(provider) {
-  const encrypted = load(keyFile(provider), '');
-  if (!encrypted) throw new Error('Add an API key in Settings.');
-  try { return safeStorage.decryptString(Buffer.from(encrypted, 'base64')); }
-  catch { throw new Error('Enter the API key again to link it to this Mac.'); }
-}
-
 function send(window, message) { if (window && !window.isDestroyed()) window.webContents.send('ui', message); }
 function display() { return screen.getDisplayNearestPoint(screen.getCursorScreenPoint()); }
 function status() {
-  const text = recording ? 'Listening' : task ? 'Preparing an answer' : 'Ready · ' + settings.provider;
+  const route = models.routes().main;
+  const text = recording ? 'Listening' : task ? 'Preparing an answer' : route ? 'Ready · ' + models.label(route) : 'Choose an answer model';
   send(workspace, { type: 'status', text, listening: Boolean(recording), busy: Boolean(task) });
   tray?.setTitle(recording ? '●' : task ? '…' : lastError ? '!' : '');
   tray?.setToolTip('Rishi · ' + (lastError || text));
 }
 function state() {
-  return { settings, palette, answers, installedVersion, ...sessionsState(), notes: notes.map(({ id, name }) => ({ id, name })),
+  return { settings, modelSettings: models.view(), transcript: currentTranscript, palette, answers, installedVersion, ...sessionsState(), notes: notes.map(({ id, name }) => ({ id, name })),
     listening: Boolean(recording), busy: Boolean(task) };
 }
 function makeWindow(mode, options) {
@@ -180,6 +197,75 @@ function showListener() {
   }
 }
 function hideListener() { listener.hide(); transcript.hide(); }
+function closeComparisons() {
+  for (const item of comparisonWindows) {
+    item.window.removeAllListeners('close');
+    item.window.destroy();
+  }
+  comparisonWindows = [];
+  if (savedStickyBounds) { sticky.setBounds(savedStickyBounds); savedStickyBounds = null; }
+}
+
+let savedStickyBounds;
+function layoutComparisons() {
+  if (!settings.overlays || dismissed) return;
+  const visible = comparisonWindows.filter(item => !item.hidden);
+  if (!visible.length) {
+    if (savedStickyBounds) { sticky.setBounds(savedStickyBounds); savedStickyBounds = null; }
+    if (transcript.isVisible() && !recording) showSavedTranscript();
+    return;
+  }
+  const area = display().workArea, gap = 10;
+  savedStickyBounds ||= sticky.getBounds();
+  const width = Math.min(savedStickyBounds.width, Math.floor((area.width - 36 - gap * visible.length) / (visible.length + 1)));
+  const height = Math.min(savedStickyBounds.height, area.height - 32);
+  const x = area.x + area.width - width - 24, y = area.y + area.height - height - 24;
+  sticky.setBounds({ x, y, width, height });
+  visible.forEach((item, index) => {
+    item.window.setBounds({ x: x - (index + 1) * (width + gap), y, width, height });
+    if (item.ready) item.window.showInactive();
+  });
+  if (transcript.isVisible() && !recording) showSavedTranscript();
+}
+
+function comparisons(routes) {
+  if (!settings.overlays || dismissed) return;
+  comparisonWindows = routes.map(route => {
+    const window = makeWindow('sticky', { frame: false, width: 470, height: 390, minWidth: 145, minHeight: 215,
+      alwaysOnTop: true, skipTaskbar: true, acceptFirstMouse: true });
+    const item = { route, window, value: 'Preparing an answer…', pending: true };
+    loadWindow(window, 'sticky').then(() => {
+      if (window.isDestroyed()) return;
+      item.ready = true;
+      send(window, { type: 'answer', value: item.value, pending: item.pending, label: models.label(route) });
+      layoutComparisons();
+    }).catch(() => {});
+    return item;
+  });
+  layoutComparisons();
+}
+
+function updateComparison(route, value, pending) {
+  const item = comparisonWindows.find(item => item.route.id === route.id && item.route.model === route.model);
+  if (!item || item.hidden) return;
+  Object.assign(item, { value, pending });
+  send(item.window, { type: 'answer', value, pending, label: models.label(route) });
+}
+
+function hideComparison(route) {
+  const item = comparisonWindows.find(item => item.route.id === route.id && item.route.model === route.model);
+  if (!item) return;
+  item.hidden = true;
+  item.window.hide();
+  layoutComparisons();
+}
+
+function hideAnswers() {
+  dismissed = true;
+  sticky.hide();
+  closeComparisons();
+}
+
 function showSticky(value, pending = false) {
   if (!settings.overlays || dismissed) return;
   send(sticky, { type: 'answer', value, pending });
@@ -197,7 +283,7 @@ function fail(error) {
   status();
 }
 function toggle() {
-  if (!rendererReady || task) return;
+  if (!rendererReady) return;
   workspace.webContents.executeJavaScript('window.marginToggleCapture()', true).catch(fail);
 }
 
@@ -265,15 +351,15 @@ async function finishSpeech(capture, folder, signal) {
   return (await readFile(output + '.txt', 'utf8')).trim();
 }
 
-function contextFor(question) {
-  const words = new Set(question.toLowerCase().match(/[a-z0-9]{3,}/g) || []);
-  return notes.flatMap(note => (note.text.match(/[\s\S]{1,2400}/g) || []).map(text => ({
-    text, name: note.name, rank: (text.toLowerCase().match(/[a-z0-9]{3,}/g) || [])
-      .reduce((score, word) => score + Number(words.has(word)), 0)
-  }))).sort((left, right) => right.rank - left.rank).slice(0, 5)
-    .map(part => part.name + '\n' + part.text).join('\n\n');
+function stopTask() {
+  hideListener();
+  const previous = task;
+  task = undefined;
+  previous?.abort(new Error('Cancelled'));
+  hideAnswers();
 }
-async function ask(source, prepare) {
+
+async function ask(source, prepare, { replace = '' } = {}) {
   if (task || recording || deletingSession) return;
   const controller = new AbortController();
   const signal = controller.signal;
@@ -291,36 +377,138 @@ async function ask(source, prepare) {
     const { question, image } = await prepare(folder, signal);
     signal.throwIfAborted();
     if (!question.trim() && !image) throw new Error('No clear speech was detected. Try capturing the question again.');
-    const request = image ? 'Read the attached screenshot and answer the visible questions. Say if an essential part is unreadable.'
-      : source === 'Typed' ? 'Question:\n' + question
-        : 'Answer the question in this speech transcript. It may be Indian-accented English. Identify any unclear number, term or mathematical operator.\n' + question;
-    const { questions, excerpts } = sessionContext(currentSession, question, answers, prefs.includeAnswersInContext);
-    await updateSessions(book => rememberQuestion(book, currentSession.id, question));
-    const context = contextFor(question + ' ' + questions);
-    const prompt = request +
-      (questions ? '\n\nEarlier questions from this session. Use these to resolve references:\n' + questions : '') +
-      (excerpts ? '\n\nEarlier answer excerpts from this session:\n' + excerpts : '') + (context ? '\n\nLecture note excerpts:\n' + context : '') +
-      (prefs.search ? '\nSearch only when useful. Keep private notes, transcripts and prior answers out of search queries.' : '');
-    let updated = 0;
-    const body = apiProvider.isApi(prefs.provider)
-      ? await apiProvider.answer({ settings: prefs, key: readKey(prefs.provider), instructions, prompt, image, signal })
-      : await answer({ settings: prefs, prompt, instructions, image, cwd: folder, tools, signal,
-      update: value => { if (settings.overlays && Date.now() - updated >= 80) { updated = Date.now(); showSticky(value, true); } } });
+    if (source !== 'Typed' && !image) {
+      currentTranscript = question;
+      send(workspace, { type: 'saved-transcript', value: question });
+      send(transcript, { type: 'saved-transcript', value: question });
+      if (settings.overlays) showSavedTranscript();
+    }
+    const routes = models.routes();
+    if (!routes.main) throw new Error('Test a model in AI providers, then select it under Answering models.');
+    const previousId = replace && answers.find(item => item.question === replace && item.sessionId === currentSession.id)?.id;
+    const priorQuestions = replace ? currentSession.questions?.filter(item => {
+      const text = typeof item === 'string' ? item : item.text ?? item.question;
+      return text !== replace;
+    }) : currentSession.questions;
+    const { questions, excerpts } = sessionContext({ ...currentSession, questions: priorQuestions }, question,
+      previousId ? answers.filter(item => item.id !== previousId) : answers, prefs.includeAnswersInContext);
+    await updateSessions(book => {
+      signal.throwIfAborted();
+      const next = replace ? { ...book, sessions: book.sessions.map(item => item.id !== currentSession.id ? item :
+        { ...item, questions: (item.questions || []).filter(entry => (typeof entry === 'string' ? entry : entry.text ?? entry.question) !== replace) }) } : book;
+      return rememberQuestion(next, currentSession.id, question);
+    });
     signal.throwIfAborted();
-    const item = { id: randomUUID(), created: new Date().toISOString(), source, question, body, provider: prefs.provider, sessionId: currentSession.id };
-    const next = [item, ...answers].slice(0, 250);
-    await save('answers.json', next);
-    answers = next;
-    send(workspace, { type: 'history', answers });
-    showSticky(body);
+    const compare = routes.multiple ? routes.fallbacks.filter(route => route.compare).slice(0, 3) : [];
+    comparisons(compare);
+    const inventory = /\b(?:what|which|list)\b.{0,60}\b(?:documents|files|notes|pdfs)\b.{0,50}\b(?:available|imported|right now|can|refer|access)\b/i.test(question);
+    const allowVisuals = !image && [routes.main, ...routes.fallbacks].some(route => models.canUseImages(route));
+    const context = inventory ? { excerpts: notes.map(note => note.name).join('\n'), visuals: [] } :
+      documents.contextFor(notes, question, questions, allowVisuals);
+    const request = image ? 'Read the attached screenshot and answer the visible questions. Say if an essential part is unreadable.'
+      : source === 'Typed' ? question : 'Answer this question transcribed from speech. Flag unclear numbers or technical terms.\n' + question;
+    const prompt = request + (questions ? '\n\nEarlier questions:\n' + questions : '') +
+      (excerpts ? '\n\nEarlier answer excerpts:\n' + excerpts : '') +
+      (context.excerpts ? '\n\n' + (inventory ? 'Available documents:\n' : 'Relevant document excerpts:\n') + context.excerpts : '') +
+      (prefs.notesWithKnowledge && context.excerpts ? '\nUse these documents first. Label any background knowledge needed to fill a gap.' : '') +
+      (prefs.search ? '\nKeep private documents and conversation out of web search queries.' : '');
+    let rendered;
+    const visuals = () => rendered ||= context.visuals.length ?
+      documents.renderVisuals(context.visuals, library, folder, pdfReader, run, signal) : Promise.resolve([]);
+    let mainRoute = routes.main;
+    const results = new Map();
+    function start(route, asComparison) {
+      const key = routeKey(route.id, route.model);
+      if (results.has(key)) return results.get(key);
+      let updated = 0, partial = '';
+      const update = value => {
+        if (task !== controller || signal.aborted) return;
+        partial = value;
+        if (Date.now() - updated < 80) return;
+        updated = Date.now();
+        if (mainRoute.id === route.id && mainRoute.model === route.model) showSticky(value, true);
+        else if (asComparison) updateComparison(route, value, true);
+      };
+      const operation = (async () => {
+        const images = image ? [image] : models.canUseImages(route) ? await visuals() : [];
+        const visualLabel = !image && images.length ? '\n\nAttached references:\n' + context.visuals.slice(0, images.length)
+          .map(({ note, page }) => note.name + (page ? ', page ' + page : '')).join('\n') : '';
+        const params = { cwd: folder, prompt: prompt + visualLabel, instructions, answerPrompt: prefs.answerPrompt,
+          search: prefs.search, signal, update, images };
+        try { return await models.run(route, params); }
+        catch (error) {
+          if (image || !images.length || signal.aborted || !/image|vision|multimodal|modality|media type/i.test(error.message) || limited(error)) throw error;
+          return models.run(route, { ...params, prompt, images: [] });
+        }
+      })().then(result => {
+        if (asComparison && task === controller) updateComparison(route, result.text, false);
+        return { result, route };
+      }, error => {
+        if (asComparison && task === controller && !signal.aborted) updateComparison(route, error.message, false);
+        return { error, route };
+      });
+      const entry = { operation, partial: () => partial };
+      results.set(key, entry);
+      return entry;
+    }
+    start(routes.main, false);
+    for (const route of compare) start(route, true);
+    let output;
+    for (const route of [routes.main, ...routes.fallbacks]) {
+      signal.throwIfAborted();
+      mainRoute = route;
+      hideComparison(route);
+      const entry = start(route, false);
+      if (entry.partial()) showSticky(entry.partial(), true);
+      output = await entry.operation;
+      if (!output.error || !limited(output.error)) break;
+    }
+    signal.throwIfAborted();
+    if (output?.error) throw output.error;
+    const item = { id: randomUUID(), created: new Date().toISOString(), source, question, body: output.result.text,
+      provider: models.label(output.route), sessionId: currentSession.id };
+    showSticky(item.body);
+    const saveAnswer = savingAnswers.then(async () => {
+      signal.throwIfAborted();
+      const next = [item, ...answers.filter(answer => answer.id !== previousId)].slice(0, 250);
+      await save('answers.json', next);
+      answers = next;
+      send(workspace, { type: 'history', answers });
+    });
+    savingAnswers = saveAnswer.catch(() => {});
+    await saveAnswer;
+    const secondary = await Promise.all(compare.map(route => start(route, true).operation));
+    signal.throwIfAborted();
+    const savedComparisons = secondary.filter(entry => entry.result && routeKey(entry.route.id, entry.route.model) !==
+      routeKey(output.route.id, output.route.model)).map(entry => ({ body: entry.result.text, provider: models.label(entry.route) }));
+    if (savedComparisons.length) {
+      const append = savingAnswers.then(async () => {
+        signal.throwIfAborted();
+        if (!answers.some(answer => answer.id === item.id)) return;
+        const next = answers.map(answer => answer.id === item.id ? { ...answer, comparisons: savedComparisons } : answer);
+        await save('answers.json', next);
+        answers = next;
+        send(workspace, { type: 'history', answers });
+      });
+      savingAnswers = append.catch(() => {});
+      await append;
+    }
   } catch (error) {
-    if (signal.reason?.message !== 'Cancelled') fail(signal.aborted ? signal.reason : error);
+    if (task === controller && signal.reason?.message !== 'Cancelled') fail(signal.aborted ? signal.reason : error);
   } finally {
     clearTimeout(timeout);
-    task = undefined;
-    status();
+    if (task === controller) { task = undefined; status(); }
+    if (!signal.aborted) controller.abort();
     if (folder) await rm(folder, { recursive: true, force: true }).catch(() => {});
   }
+}
+
+function showSavedTranscript() {
+  if (!currentTranscript || !settings.overlays) return;
+  const area = display().workArea, bounds = sticky.getBounds(), height = 106;
+  transcript.setBounds({ x: bounds.x, y: Math.max(area.y, bounds.y - height - 5), width: bounds.width, height });
+  send(transcript, { type: 'saved-transcript', value: currentTranscript });
+  transcript.showInactive();
 }
 
 async function screenshot() {
@@ -329,7 +517,7 @@ async function screenshot() {
   const reopen = workspace.isVisible();
   workspace.hide();
   hideListener();
-  sticky.hide();
+  hideAnswers();
   try {
     await new Promise(resolve => setTimeout(resolve, 160));
     const width = Math.min(2400, target.size.width * target.scaleFactor);
@@ -347,7 +535,10 @@ async function screenshot() {
 }
 
 function mainOnly(event) { return event.sender === workspace.webContents && event.senderFrame === workspace.webContents.mainFrame; }
-function localOnly(event) { return [workspace, listener, transcript, sticky].some(window => window?.webContents === event.sender && event.senderFrame === window.webContents.mainFrame); }
+function localOnly(event) {
+  return [workspace, listener, transcript, sticky, ...comparisonWindows.map(item => item.window)].some(window =>
+    window && !window.isDestroyed() && window.webContents === event.sender && event.senderFrame === window.webContents.mainFrame);
+}
 function handle(name, fn, allowed = mainOnly) {
   ipcMain.handle(name, (event, ...args) => { if (!allowed(event)) throw new Error('Unavailable in this window.'); return fn(...args); });
 }
@@ -361,7 +552,7 @@ app.whenReady().then(async () => {
     const url = new URL(request.url);
     const filename = path.resolve(__dirname, '.' + decodeURIComponent(url.pathname));
     if (url.hostname !== 'app' || !filename.startsWith(__dirname + path.sep) ||
-        !/^(?:index\.html|ui\.(?:css|js)|audio-worklet\.js|shared\/answer-view\/)/.test(path.relative(__dirname, filename)))
+        !/^(?:index\.html|ui\.(?:css|js)|model-settings\.js|audio-worklet\.js|shared\/answer-view\/)/.test(path.relative(__dirname, filename)))
       return new Response('', { status: 404 });
     return net.fetch(pathToFileURL(filename).href);
   });
@@ -371,8 +562,8 @@ app.whenReady().then(async () => {
     width: 552, height: 119, resizable: false,
     alwaysOnTop: true, skipTaskbar: true, acceptFirstMouse: true });
   transcript = makeWindow('transcript', { frame: false, transparent: true, backgroundColor: '#00000000', hasShadow: false,
-    width: 522, height: 87, resizable: false, focusable: false, alwaysOnTop: true, skipTaskbar: true });
-  sticky = makeWindow('sticky', { frame: false, width: 470, height: 390, minWidth: 330, minHeight: 215,
+    width: 522, height: 87, resizable: false, acceptFirstMouse: true, alwaysOnTop: true, skipTaskbar: true });
+  sticky = makeWindow('sticky', { frame: false, width: 470, height: 390, minWidth: 145, minHeight: 215,
     alwaysOnTop: true, skipTaskbar: true, acceptFirstMouse: true });
   const icon = nativeImage.createFromPath(path.join(__dirname, 'tray.png')).resize({ width: 18, height: 18 });
   tray = new Tray(icon);
@@ -401,19 +592,17 @@ app.whenReady().then(async () => {
   handle('apply-update', applyUpdate);
   const storePreferences = async value => {
     const next = { ...settings };
-    for (const [key, options] of Object.entries({ theme: ['dark', 'light'], provider: ['Codex', 'Claude', 'OpenAI API', 'Claude API'],
+    for (const [key, options] of Object.entries({ theme: ['dark', 'light'],
       audio: ['system', 'microphone', 'both'], engine: ['Whisper', 'Sherpa'] })) {
       if (options.includes(value[key])) next[key] = value[key];
     }
-    for (const key of ['search', 'overlays', 'includeAnswersInContext']) if (typeof value[key] === 'boolean') next[key] = value[key];
-    for (const key of ['answerPrompt', 'codexModel', 'claudeModel'])
-      if (typeof value[key] === 'string') next[key] = value[key].trim().slice(0, key === 'answerPrompt' ? 6000 : 150);
-    for (const key of ['claude', 'openAi'])
-      if (next[key + 'ApiModels'].includes(value[key + 'ApiModel'])) next[key + 'ApiModel'] = value[key + 'ApiModel'];
+    for (const key of ['search', 'overlays', 'includeAnswersInContext', 'notesWithKnowledge'])
+      if (typeof value[key] === 'boolean') next[key] = value[key];
+    if (typeof value.answerPrompt === 'string') next.answerPrompt = value.answerPrompt.trim().slice(0, 6000);
     await save('settings.json', next);
     settings = next;
-    if (!settings.overlays) { hideListener(); sticky.hide(); }
-    for (const view of [workspace, listener, transcript, sticky]) send(view, { type: 'preferences', settings });
+    if (!settings.overlays) { hideListener(); hideAnswers(); }
+    for (const view of [workspace, listener, transcript, sticky, ...comparisonWindows.map(item => item.window)]) send(view, { type: 'preferences', settings });
     status();
     return settings;
   };
@@ -422,63 +611,46 @@ app.whenReady().then(async () => {
     savingPreferences = operation.catch(() => {});
     return operation;
   });
-  handle('api-models', (provider, value) => {
-    if (!apiProvider.isApi(provider) || typeof value !== 'string' || value.length > 512) throw new Error('Invalid API provider or key.');
-    const operation = savingPreferences.then(async () => {
-      if (!safeStorage.isEncryptionAvailable()) throw new Error('Unlock the macOS Keychain before saving an API key.');
-      const key = value.trim();
-      const models = await apiProvider.models(provider, key || readKey(provider), AbortSignal.timeout(25000));
-      if (!models.length) throw new Error('No compatible models were returned for this account.');
-      if (key) await save(keyFile(provider), safeStorage.encryptString(key).toString('base64'));
-      const prefix = provider === 'Claude API' ? 'claude' : 'openAi';
-      const model = prefix + 'ApiModel';
-      const next = { ...settings, [prefix + 'ApiModels']: models, [model]: models.includes(settings[model]) ? settings[model] : models[0] };
-      await save('settings.json', next);
-      settings = next;
-      send(workspace, { type: 'preferences', settings });
-      return models.length;
-    });
-    savingPreferences = operation.catch(() => {});
-    return operation;
-  });
-  handle('sign-in', async provider => {
-    if (!['Codex', 'Claude'].includes(provider)) throw new Error('Choose a CLI provider first.');
-    const claude = provider === 'Claude';
-    const cli = await executable(claude ? 'claude' : 'codex', [path.join(tools, 'bin')]).catch(() => executable(claude ? 'claude' : 'codex'));
-    const child = spawn(cli, claude ? ['auth', 'login'] : ['login'], { cwd: work, stdio: 'ignore' });
-    child.once('error', () => fail(new Error('Could not start the provider sign-in.')));
-    child.once('exit', code => send(workspace, { type: 'error', text: code === 0 ? 'Signed in. Rishi will use this account.' : 'Sign-in did not complete. Try signing in again.' }));
-  });
+  handle('models', (action, value) => models.edit(action, value));
   handle('import-note', async () => {
     const pick = await dialog.showOpenDialog(workspace, { properties: ['openFile', 'multiSelections'],
-      filters: [{ name: 'Lecture notes', extensions: ['txt', 'md', 'csv', 'tsv', 'docx', 'pptx', 'pdf'] }] });
-    const failures = [], next = [...notes];
-    for (const filename of pick.filePaths) {
-      try {
-        if ((await stat(filename)).size > 25 * 1024 * 1024) throw new Error('File is larger than 25 MB.');
-        const ext = path.extname(filename).toLowerCase();
-        const signal = AbortSignal.timeout(25000);
-        let text;
-        if (ext === '.docx') text = await run('/usr/bin/textutil', ['-convert', 'txt', '-stdout', filename], signal);
-        else if (ext === '.pdf') text = await run(path.join(__dirname, 'bin', 'pdf-text'), [filename], signal);
-        else if (ext === '.pptx') {
-          const xml = await run('/usr/bin/unzip', ['-p', filename, 'ppt/slides/slide*.xml'], signal);
-          text = [...xml.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map(match => match[1]
-            .replace(/&(?:amp|lt|gt|quot|apos);/g, entity => ({ '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'" })[entity])).join('\n');
-        } else text = await readFile(filename, 'utf8');
-        if (!text.trim()) throw new Error('No selectable text found.');
-        next.push({ id: randomUUID(), name: path.basename(filename), text: text.slice(0, 240000) });
-      } catch (error) { failures.push(path.basename(filename) + ' — ' + error.message); }
-    }
-    if (next.length !== notes.length) { await save('notes.json', next); notes = next; }
-    return { notes: state().notes, failures };
+      filters: [{ name: 'Relevant documents', extensions: documents.documents }] });
+    const operation = savingNotes.then(async () => {
+      const failures = [], next = [...notes];
+      for (const filename of pick.filePaths) {
+        try {
+          const note = await documents.importDocument(filename, library, run, pdfReader);
+          next.push(note);
+        } catch (error) { failures.push(path.basename(filename) + ' — ' + error.message); }
+      }
+      if (next.length !== notes.length) { await save('notes.json', next); notes = next; }
+      return { notes: state().notes, failures };
+    });
+    savingNotes = operation.catch(() => {});
+    return operation;
   });
-  handle('remove-note', async id => {
-    const next = notes.filter(item => item.id !== id);
-    await save('notes.json', next);
-    notes = next;
-    return state().notes;
+  handle('remove-note', id => {
+    const operation = savingNotes.then(async () => {
+      const removed = notes.find(item => item.id === id);
+      if (!removed) return state().notes;
+      const next = notes.filter(item => item.id !== id);
+      await save('notes.json', next);
+      notes = next;
+      if (/^[a-f0-9-]{36}\.(?:jpg|pdf)$/i.test(removed.stored || ''))
+        await rm(path.join(library, removed.stored), { force: true }).catch(() => {});
+      return state().notes;
+    });
+    savingNotes = operation.catch(() => {});
+    return operation;
   });
+  handle('edit-transcript', value => {
+    if (typeof value !== 'string' || !value.trim() || !currentTranscript) return false;
+    const previous = currentTranscript;
+    const question = value.trim().slice(0, 30000);
+    if (question === previous || recording) return false;
+    stopTask();
+    return ask('Edited transcript', async () => ({ question }), { replace: previous });
+  }, event => mainOnly(event) || event.sender === transcript.webContents && event.senderFrame === transcript.webContents.mainFrame);
   handle('delete-session', async id => {
     if (task || recording || deletingSession) throw new Error('Finish the current question before deleting a session.');
     deletingSession = true;
@@ -501,7 +673,9 @@ app.whenReady().then(async () => {
   handle('screenshot', () => screenshot().catch(fail));
   handle('recording', async (phase, message) => {
     if (phase === 'start') {
-      if (task || recording) return false;
+      if (recording || deletingSession) return false;
+      stopTask();
+      hideListener();
       const capture = { audio: settings.audio, engine: settings.engine, displayId: display().id,
         chunks: [], frames: 0, peak: 0, started: Date.now(), partial: '' };
       recording = capture;
@@ -559,13 +733,17 @@ app.whenReady().then(async () => {
   on('toggle', toggle, localOnly);
   on('hide', event => {
     const window = BrowserWindow.fromWebContents(event.sender);
-    if (window === sticky) dismissed = true;
-    window?.hide();
+    if (window === sticky) { hideAnswers(); hideListener(); }
+    else {
+      const comparison = comparisonWindows.find(item => item.window === window);
+      if (comparison) hideComparison(comparison.route);
+      else window?.hide();
+    }
   }, localOnly);
   on('open-history', () => showWorkspace(true), localOnly);
-  on('open-answer', (_event, id) => { const entry = answers.find(item => item.id === id); if (entry) { dismissed = false; showSticky(entry.body); } });
+  on('open-answer', (_event, id) => { const entry = answers.find(item => item.id === id); if (entry) { closeComparisons(); hideListener(); dismissed = false; showSticky(entry.body); } });
   on('copy', (_event, text) => { if (typeof text === 'string') clipboard.writeText(text.slice(0, 500000)); }, localOnly);
-  on('cancel', () => { dismissed = true; task?.abort(new Error('Cancelled')); sticky.hide(); }, localOnly);
+  on('cancel', stopTask, localOnly);
   on('link', (_event, value) => {
     try { const url = new URL(value); if (['https:', 'http:'].includes(url.protocol)) shell.openExternal(url.href); }
     catch { /* Ignore non-web links. */ }
@@ -574,16 +752,17 @@ app.whenReady().then(async () => {
     loadWindow(transcript, 'transcript'), loadWindow(sticky, 'sticky')]);
   rendererReady = true;
   for (const [keys, action] of [['Alt+Space', toggle], ['Alt+Shift+Space', () => screenshot().catch(fail)],
-    ['Control+Alt+Space', () => { dismissed = true; sticky.hide(); }]]) {
+    ['Control+Alt+Space', () => { hideAnswers(); hideListener(); }]]) {
     if (!globalShortcut.register(keys, action)) send(workspace, { type: 'error', text: 'Shortcut unavailable — ' + keys });
   }
   showWorkspace();
   status();
+  models.checkConnections();
 }).catch(error => {
   dialog.showErrorBox('Could not open Rishi', error.message);
   app.quit();
 });
-app.on('before-quit', () => { quitting = true; task?.abort(); recording?.sherpa?.worker.terminate(); globalShortcut.unregisterAll(); });
+app.on('before-quit', () => { quitting = true; task?.abort(); models.stop(); recording?.sherpa?.worker.terminate(); globalShortcut.unregisterAll(); });
 app.on('activate', () => { if (workspace) showWorkspace(); });
 app.on('second-instance', () => { if (workspace) showWorkspace(); });
 if (!app.requestSingleInstanceLock()) app.exit(0);

@@ -71,6 +71,7 @@ jobs:
       - name: Build Apple silicon and Intel app archives
         run: |
           for file in platforms/macos/*.js platforms/macos/*.cjs; do node --check "$file"; done
+          node --test tests/MacModelCheck.cjs
           python platforms/macos/build.py
       - name: Verify both app bundles and installers
         run: |
@@ -88,6 +89,10 @@ jobs:
             /usr/bin/lipo "$reader" -verify_arch "$arch"
             if [[ "$arch" == x86_64 ]]; then
               "$reader" "$RUNNER_TEMP/rishi-test.pdf" | /usr/bin/grep -F 'Rishi PDF import ready'
+              "$reader" --index "$RUNNER_TEMP/rishi-test.pdf" | /usr/bin/grep -F 'Rishi PDF import ready'
+              "$reader" --render "$RUNNER_TEMP/rishi-test.pdf" 1 "$RUNNER_TEMP/rishi-page.jpg"
+              "$reader" --image "$RUNNER_TEMP/rishi-page.jpg" "$RUNNER_TEMP/rishi-image.jpg"
+              test -s "$RUNNER_TEMP/rishi-image.jpg"
             fi
             for script in "$target/"*.command; do
               test -x "$script"

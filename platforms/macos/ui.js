@@ -47,19 +47,6 @@ function preferences(value) {
     else control.value = current;
   }
   if (!$('#prompt').matches(':focus')) $('#prompt').value = value.answerPrompt;
-  const apiPrefix = value.provider === 'Claude API' ? 'claude' : value.provider === 'OpenAI API' ? 'openAi' : '';
-  const model = apiPrefix ? value[apiPrefix + 'ApiModel'] : value.provider === 'Claude' ? value.claudeModel : value.codexModel;
-  $('#model').hidden = $('#cli-account').hidden = Boolean(apiPrefix);
-  $('#api-account').hidden = $('#api-model').hidden = !apiPrefix;
-  $('#api-model').replaceChildren(...(apiPrefix ? value[apiPrefix + 'ApiModels'].map(id => new Option(id, id)) : []));
-  $('#api-model').value = model;
-  if (state.previousProvider !== value.provider) $('#api-key').value = '';
-  state.previousProvider = value.provider;
-  $('#sign-in').textContent = value.provider === 'Claude' ? 'Sign in to Claude' : 'Sign in to ChatGPT';
-  $('#model').value = model;
-  $('#models').replaceChildren(...(value.provider === 'Claude' ? ['haiku', 'sonnet', 'opus'] :
-    ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-6-luna']).map(choice => new Option(choice)));
-  $('.provider').textContent = value.provider + ' · ' + (model || 'CLI default');
   $('#history-sticky').hidden = !value.overlays;
 }
 function save(value) { return api.save(value).catch(error => report(error.message)); }
@@ -75,10 +62,10 @@ function navigate(page) {
 function status(message) {
   Object.assign(state, { listening: message.listening, busy: message.busy });
   for (const node of $$('[data-status]')) node.textContent = message.text ??
-    (state.listening ? 'Listening' : state.busy ? 'Preparing an answer' : 'Ready · ' + state.settings.provider);
+    (state.listening ? 'Listening' : state.busy ? 'Preparing an answer' : 'Ready');
   const listen = $('#listen-button');
   listen.lastElementChild.textContent = state.listening ? 'Stop listening' : 'Start listening';
-  listen.disabled = state.busy;
+  listen.disabled = false;
   $('#screen-button').disabled = state.busy || state.listening;
   $('.composer button[type="submit"]').disabled = state.busy || state.listening || !$('#question').value.trim();
 }
@@ -90,8 +77,8 @@ function button(text, action) {
 }
 function showNotes(notes) {
   const count = notes.length;
-  $('.note-count').textContent = count ? count + (count === 1 ? ' lecture note ready to use.' : ' lecture notes ready to use.')
-    : 'Add lecture notes to give your answers context.';
+  $('.note-count').textContent = count ? count + (count === 1 ? ' document ready to use.' : ' documents ready to use.')
+    : 'Add documents to give your answers context.';
   $('#notes-list').replaceChildren(...notes.map(note => {
     const row = document.createElement('div'), title = document.createElement('span');
     row.className = 'card';
@@ -123,7 +110,19 @@ function showHistory(answers) {
     row.setAttribute('aria-pressed', item === state.selected);
     return row;
   }));
-  if (state.selected) window.marginRenderAnswer($('#history-body'), state.selected.body);
+  const comparisons = $('#history-comparisons');
+  comparisons.replaceChildren();
+  if (state.selected) {
+    window.marginRenderAnswer($('#history-body'), state.selected.body);
+    for (const item of state.selected.comparisons || []) {
+      const details = document.createElement('details'), label = document.createElement('summary'), content = document.createElement('div');
+      label.textContent = item.provider;
+      content.className = 'answer-content';
+      details.append(label, content);
+      details.ontoggle = () => { if (details.open && !content.hasChildNodes()) window.marginRenderAnswer(content, item.body); };
+      comparisons.append(details);
+    }
+  }
   else list.textContent = 'Completed answers in this session will appear here.';
 }
 
@@ -147,7 +146,7 @@ function release(record) {
   if (record.context) record.context.close().catch(() => {});
 }
 async function toggle() {
-  if (switching || state.busy) return;
+  if (switching) return;
   switching = true;
   try {
     if (capture) {
@@ -223,13 +222,35 @@ function drawWave(message) {
   });
 }
 if (wave) drawWave({ time: 0, level: 0 });
-function showAnswer(value, pending) {
+function showAnswer(value, pending, label) {
   const body = $('.answer-content'), atEnd = body.scrollHeight - body.scrollTop - body.clientHeight < 12;
   window.marginRenderAnswer(body, value);
   last = value;
   if (atEnd && pending) body.scrollTop = body.scrollHeight;
   $('.answer-status').textContent = pending ? 'Answering' : 'Answer';
   $('#cancel').hidden = !pending;
+  const model = $('.sticky-model');
+  model.hidden = !label;
+  model.textContent = label || '';
+  model.title = label || '';
+
+}
+
+function setTranscript(value) {
+  const editor = mode === 'transcript' ? $('.transcript-input') : $('#transcript-edit');
+  if (!editor) return;
+  if (mode === 'main') $('#last-transcript').hidden = !value;
+  editor.value = value || '';
+}
+
+function bindTranscript(editor) {
+  editor.onkeydown = event => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      api.editTranscript(editor.value).catch(error => report(error.message));
+    }
+    if (event.key === 'Escape' && mode === 'transcript') api.close();
+  };
 }
 
 document.addEventListener('click', event => {
@@ -246,9 +267,15 @@ api.events(message => {
     if (message.type === 'navigate') navigate(message.page);
     if (message.type === 'history') showHistory(message.answers);
     if (message.type === 'error') report(message.text);
+    if (message.type === 'models') window.rishiModels.render(message.value);
+    if (message.type === 'saved-transcript') setTranscript(message.value);
   }
   if (mode === 'listener' && message.type === 'wave') drawWave(message);
   if (mode === 'transcript' && message.type === 'transcript') {
+    const editor = $('.transcript-input');
+    editor.hidden = true;
+    $('.transcript-words').hidden = false;
+    $('#transcript-label').textContent = 'Live transcript';
     let words = message.words || 'Waiting for speech…';
     if (words.length > 65) {
       const cut = words.indexOf(' ', words.length - 65);
@@ -256,13 +283,19 @@ api.events(message => {
     }
     $('.transcript-words').textContent = words;
   }
-  if (mode === 'sticky' && message.type === 'answer') showAnswer(message.value, message.pending);
+  if (mode === 'transcript' && message.type === 'saved-transcript') {
+    setTranscript(message.value);
+    $('#transcript-label').textContent = 'Transcript';
+    $('.transcript-words').hidden = true;
+    $('.transcript-input').hidden = false;
+  }
+  if (mode === 'sticky' && message.type === 'answer') showAnswer(message.value, message.pending, message.label);
 });
 api.state().then(initial => {
   state.palette = initial.palette;
   preferences(initial.settings);
   if (mode === 'listener') return void ($('#stop').onclick = api.toggle);
-  if (mode === 'transcript') return;
+  if (mode === 'transcript') { bindTranscript($('.transcript-input')); return; }
   if (mode === 'sticky') {
     $('#close').onclick = api.close;
     $('#cancel').onclick = api.cancel;
@@ -305,21 +338,10 @@ api.state().then(initial => {
   for (const node of $$('[data-setting]')) node.onchange = () => save({
     [node.dataset.setting]: node.type === 'checkbox' ? node.checked : node.value
   });
-  $('#model').onchange = () => save({ [state.settings.provider === 'Claude' ? 'claudeModel' : 'codexModel']: $('#model').value });
-  $('#api-model').onchange = () => save({ [state.settings.provider === 'Claude API' ? 'claudeApiModel' : 'openAiApiModel']: $('#api-model').value });
-  $('#fetch-models').onclick = async () => {
-    const field = $('#api-key'), button = $('#fetch-models'), key = field.value;
-    field.value = '';
-    button.disabled = true;
-    report('Fetching models…');
-    try { report((await api.apiModels(state.settings.provider, key)) + ' models available. Key encrypted with the macOS Keychain.'); }
-    catch (error) { report(error.message); }
-    finally { button.disabled = false; }
-  };
-  $('#sign-in').onclick = async () => {
-    try { await api.signIn(state.settings.provider); report('Complete sign-in in your browser.'); }
-    catch (error) { report(error.message); }
-  };
+  window.rishiModels.init();
+  window.rishiModels.render(initial.modelSettings);
+  if (initial.transcript) setTranscript(initial.transcript);
+  bindTranscript($('#transcript-edit'));
   $('#prompt-form').onsubmit = async event => {
     event.preventDefault();
     if (await save({ answerPrompt: $('#prompt').value })) report('Answer prompt saved.');

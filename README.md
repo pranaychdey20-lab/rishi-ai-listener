@@ -28,15 +28,15 @@ Rishi is a voice-first AI assistant designed to provide instant, intelligent res
 
 Powered by existing large language models through API and CLI integrations, Rishi brings AI assistance closer to everyday conversations through a modern, minimalistic listening interface.
 
-## 🌟 New in Rishi 2.0
+## 🌟 New in Rishi 2
 
-On Windows, **AI providers** is where you connect accounts and find working models. **Answering models** is where you choose who answers. The macOS builds continue to use the existing provider settings and receive the shared prompt and release updates.
+**AI providers** is where you connect accounts and find working models. **Answering models** is where you choose who answers. The new settings and reference features are available on Windows, Apple silicon, and Intel Macs as of v2.1.0.
 
 - **Make each connection yours.** Give each API account a name, even when two accounts use the same provider or API format. Add a compatible endpoint or connect Codex CLI and Claude Code from Settings. Rishi's Codex profile is separate from the Codex desktop app, so connect it once inside Rishi.
 - **See what actually works.** Expand an account and use **Test selected** or **Test all models**. A passing text test adds the model to Answering models automatically. **Text+vision** means the model also passed the image test. Tests count toward your provider quota.
 - **Pick a model by measured response time.** The model menus show the account name, capability, and time to first visible text at Low or provider-default reasoning. **Measure speed** also shows completion time and, when available, output rate. The measurement includes your connection and provider gateway.
 - **Choose how each model answers.** Set reasoning for the main model and each fallback individually where supported. Rishi tries fallbacks in order when a provider hits a usage limit. Turn on **Multiple replies** to see the main answer and up to three opted-in fallbacks side by side.
-- **Bring your own reference library.** **Relevant documents** supports PDFs, Word, PowerPoint, Markdown, text, CSV, TSV, and images. Rishi searches text first and sends relevant visuals to a vision model when the question calls for them. Reimport older PDFs to make their visuals available. Legacy `.doc` import uses an installed copy of Microsoft Word.
+- **Bring your own reference library.** **Relevant documents** supports PDFs, Word, PowerPoint, Markdown, text, CSV, TSV, and images. Rishi searches text first and sends relevant visuals to a vision model when the question calls for them. Reimport older PDFs to make their visuals available. Legacy `.doc` import uses macOS text conversion on Mac and an installed copy of Microsoft Word on Windows.
 
 ## ✨ What you get
 
@@ -65,7 +65,7 @@ Download the one-file installer for your system from the [latest release](https:
 
 The installer fetches the **latest build** and sets up PDF import, Codex, Claude Code, Whisper, and Nemotron during installation. Windows users can add the optional Parakeet model in Settings. Each download stays with the app and is verified before use.
 
-**Already using Rishi?** Open **Settings → Check for updates**. Rishi updates the current folder and reopens when setup finishes. It keeps your notes, answers, settings, saved keys, and downloaded models. Updating from **v1.2.0** to **v2.0.0** uses the changed-files patch when it matches your installation. The same release includes the full installer for new installations and for copies that cannot use the patch. If your version predates the update button, quit Rishi and run the latest installer once. For a portable copy without an installer shortcut, pass its existing folder as the first argument to the Windows or macOS installer.
+**Already using Rishi?** Open **Settings → Check for updates**. Rishi updates the current folder and reopens when setup finishes. It keeps your notes, answers, settings, saved keys, and downloaded models. Updating from **v1.2.0** or **v2.0.0** to **v2.1.0** uses the changed-files patch when it matches your installation. The same release includes the full installer for new installations and for copies that cannot use the patch. If your version predates the update button, quit Rishi and run the latest installer once. For a portable copy without an installer shortcut, pass its existing folder as the first argument to the Windows or macOS installer.
 
 - **Windows:** double-click the `.cmd`. Rishi installs to `%LOCALAPPDATA%\Rishi` with Start menu and Desktop shortcuts.
 - **macOS:** in Terminal run `chmod +x ~/Downloads/Rishi-Setup-Mac.command && ~/Downloads/Rishi-Setup-Mac.command`. Rishi installs to `~/Applications/Rishi`.
@@ -84,7 +84,7 @@ Open **Settings** to choose the provider and model, add an API key, or sign in t
 
 On Windows, tap **Left Alt** while Rishi is preparing or writing an answer to start listening for a new question. To correct the last transcript, edit it and press **Enter**. To dictate a correction, select the words, tap **Alt + Shift**, say the replacement, then tap **Alt + Shift** again. Change the shortcuts in **Settings → Keyboard shortcuts**.
 
-On Windows, manage accounts under **Settings → AI providers**, then choose the main model and fallbacks under **Answering models**. **Sign in again** opens a fresh CLI connection in your browser. **Test all models** checks the whole provider catalog, even when no rows are checked. You can hide passing models from the answer menus and show them again under their provider.
+Manage accounts under **Settings → AI providers**, then choose the main model and fallbacks under **Answering models**. **Sign in again** opens a fresh CLI connection in your browser. **Test all models** checks the whole provider catalog, even when no rows are checked. You can hide passing models from the answer menus and show them again under their provider.
 
 Add PDFs or images in **Relevant documents**. Asking about a specific file and page helps Rishi find the right visual. Asking to compare visuals can include up to two pages or images. Image text recognized on the device can also help answer text-only requests.
 
@@ -112,4 +112,4 @@ Rishi currently focuses on voice-based assistance. Computer control and local mo
 
 ### Release check-ins
 
-Commit a higher vMAJOR.MINOR.PATCH in VERSION and push it to main. GitHub builds and verifies the installers, then publishes the release. For each platform it includes a patch from the previous release when the change can be applied safely and the patch is smaller. Other check-ins do not publish an app update.
+Commit a higher vMAJOR.MINOR.PATCH in VERSION and push it to main. GitHub builds and verifies the installers, then publishes the release. For each platform it includes a patches from up to two previous releases when the changes can be applied safely and the patch is smaller. Other check-ins do not publish an app update.

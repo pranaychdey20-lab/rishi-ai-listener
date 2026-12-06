@@ -95,30 +95,41 @@ jobs:
                       assert archive.getinfo(script).external_attr >> 16 & 0o100
                   assert not any("/credentials/" in name.lower() or name.startswith("Rishi data/") for name in archive.namelist())
           PY
-      - name: Create patches from the previous public release
+      - name: Create patches from the two previous public releases
         run: |
-          previous="$(gh api "repos/$GH_REPO/releases/latest" 2>/dev/null || true)"
-          if [[ -z "$previous" ]]; then exit 0; fi
-          from="$(jq -er .tag_name <<< "$previous")"
-          python - "$from" "$VERSION" <<'PY'
+          mkdir -p previous
+          gh api "repos/$GH_REPO/releases?per_page=20" > previous/releases.json
+          python - "$VERSION" <<'PY' > previous/bases.txt
+          import json
           import re
           import sys
+
           def version(text):
-              if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", text):
-                  raise ValueError(text)
               return tuple(map(int, text[1:].split(".")))
-          assert version(sys.argv[1]) < version(sys.argv[2]), "Increase VERSION before publishing."
+
+          with open("previous/releases.json") as source:
+              releases = json.load(source)
+          versions = [release["tag_name"] for release in releases
+                      if not release["draft"] and not release["prerelease"]
+                      and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", release["tag_name"])
+                      and version(release["tag_name"]) < version(sys.argv[1])]
+          for tag in sorted(versions, key=version, reverse=True)[:2]:
+              print(tag)
           PY
-          mkdir -p previous
-          for platform in Windows Apple-Silicon Intel; do
-            asset="Rishi-$platform.zip"
-            expected="$(jq -r --arg name "$asset" '.assets[] | select(.name == $name) | .digest // ""' <<< "$previous")"
-            if [[ ! "$expected" =~ ^sha256:[0-9a-f]{64}$ ]]; then continue; fi
-            if gh release download "$from" --pattern "$asset" --dir previous &&
-               printf '%s  %s\n' "$(printf '%s' "$expected" | cut -c8-)" "previous/$asset" | sha256sum --check; then
-              python installers/make_patch.py "$platform" "$from" "$VERSION" "previous/$asset" "files/$asset" "files/Rishi-Patch-$platform-$from.zip"
-            fi
-          done
+          while IFS= read -r from; do
+            mkdir -p "previous/$from"
+            for platform in Windows Apple-Silicon Intel; do
+              asset="Rishi-$platform.zip"
+              expected="$(jq -r --arg tag "$from" --arg name "$asset" '
+                .[] | select(.tag_name == $tag) | .assets[] | select(.name == $name) | .digest // ""
+              ' previous/releases.json)"
+              if [[ ! "$expected" =~ ^sha256:[0-9a-f]{64}$ ]]; then continue; fi
+              if gh release download "$from" --pattern "$asset" --dir "previous/$from" &&
+                 printf '%s  %s\n' "${expected#sha256:}" "previous/$from/$asset" | sha256sum --check; then
+                python installers/make_patch.py "$platform" "$from" "$VERSION" "previous/$from/$asset" "files/$asset" "files/Rishi-Patch-$platform-$from.zip"
+              fi
+            done
+          done < previous/bases.txt
       - name: Publish after GitHub confirms the uploaded checksums
         env:
           BUILD_SHA: ${{ steps.build.outputs.sha }}
@@ -126,6 +137,7 @@ jobs:
           cat > release-notes.md <<EOF
           Built on [GitHub Actions](https://github.com/$GH_REPO/actions/runs/$BUILD_RUN) from source commit $BUILD_SHA.
 
+          - See the [README](https://github.com/$GH_REPO/blob/$BUILD_SHA/README.md) for version highlights and usage.
           - Fresh installs: use the Windows or macOS setup file, or the full portable ZIP for your system.
           - Existing installs: use Settings → Check for updates. Rishi uses a smaller patch when one matches your installed version.
           - macOS: choose the Apple silicon or Intel ZIP and run Install Rishi.command. Rishi-Setup-Mac.command can select the archive for you.

@@ -11,6 +11,7 @@
   <script defer src="shared/answer-view/markdown-it.min.js"></script>
   <script defer src="shared/answer-view/katex/katex.min.js"></script>
   <script defer src="shared/answer-view/answer.js"></script>
+  <script defer src="model-settings.js"></script>
   <script defer src="ui.js"></script>
 </head>
 <body>
@@ -22,7 +23,7 @@
     <aside>
       <nav aria-label="Rishi">
         <button data-page="listen" aria-current="page"><span data-icon="mic"></span>Listen</button>
-        <button data-page="notes"><span data-icon="notes"></span>Lecture notes</button>
+        <button data-page="notes"><span data-icon="notes"></span>Relevant documents</button>
         <button data-page="answers"><span data-icon="answers"></span>Answers</button>
         <button data-page="settings"><span data-icon="settings"></span>Settings</button>
       </nav>
@@ -39,6 +40,11 @@
           <textarea id="question" rows="3" placeholder="Type your question here…" maxlength="30000"></textarea>
           <div class="compose-footer"><span class="provider"></span><button type="submit" class="primary pill">Ask <span aria-hidden="true">→</span></button></div>
         </form>
+        <section id="last-transcript" class="card composer" hidden>
+          <label for="transcript-edit">Transcript</label>
+          <textarea id="transcript-edit" rows="2" aria-describedby="transcript-help"></textarea>
+          <small id="transcript-help">Press Enter to answer the edit.</small>
+        </section>
         <div class="cards">
           <section class="card capture">
             <header><span class="badge" data-icon="mic"></span><h2>Listen</h2><kbd>⌥ Space</kbd></header>
@@ -54,12 +60,13 @@
         <label class="card source"><span data-icon="mic"></span>Audio source
           <select data-setting="audio"><option value="system">Mac audio only</option><option value="microphone">Microphone only</option><option value="both">Mac audio and microphone</option></select>
         </label>
-        <button class="notes-link" data-page="notes"><span data-icon="notes"></span><span class="note-count">Add lecture notes to give your answers context.</span></button>
+        <button class="notes-link" data-page="notes"><span data-icon="notes"></span><span class="note-count">Add documents to give your answers context.</span></button>
       </section>
       <section data-view="notes" hidden>
-        <h1>Lecture notes</h1>
-        <p class="subtitle">Use your notes as context for future questions.</p>
+        <h1>Relevant documents</h1>
+        <p class="subtitle">Use documents and images as context for future questions.</p>
         <button id="import" class="primary">Import files</button>
+        <p class="connection-muted">PDF, Word, PowerPoint, Markdown, plain text, CSV, TSV, and images</p>
         <div id="notes-list" class="section-list"></div>
       </section>
       <section data-view="answers" hidden>
@@ -74,6 +81,7 @@
         <div class="answer-layout"><div id="answer-list"></div>
           <article id="history-detail" class="card" hidden>
             <div class="answer-content" id="history-body"></div>
+            <div id="history-comparisons"></div>
             <div class="answer-actions"><button id="history-copy">Copy</button><button id="history-sticky">Open sticky note</button></div>
           </article>
         </div>
@@ -88,11 +96,42 @@
           <textarea id="prompt" rows="4" maxlength="6000" placeholder="Use simple Indian English. Keep the technical terms needed for the topic."></textarea>
           <button class="primary" type="submit">Save prompt</button>
         </form>
-        <label class="card setting">Provider <select data-setting="provider"><option>Codex</option><option>Claude</option><option>OpenAI API</option><option>Claude API</option></select></label>
-        <label class="card setting">Model <input id="model" maxlength="150" placeholder="CLI default" list="models"><datalist id="models"></datalist><select id="api-model" hidden></select></label>
-        <div class="card setting" id="api-account" hidden><label>API key <input id="api-key" type="password" autocomplete="off" maxlength="512" placeholder="Blank refreshes the saved key"></label><button id="fetch-models">Fetch models</button></div>
-        <div class="card setting" id="cli-account"><span>CLI account</span><button id="sign-in">Sign in to ChatGPT</button></div>
+        <section class="card model-settings">
+          <div class="model-settings-heading"><h2>AI providers</h2><button id="add-provider" class="primary">Add AI provider</button></div>
+          <div id="connection-list"></div>
+        </section>
+        <section class="card model-settings">
+          <h2>Answering models</h2>
+          <p class="connection-muted">Fastest first · time to first text at Low or provider default</p>
+          <div class="answer-model-grid">
+            <label>Main answer model<select id="main-model"></select></label>
+            <label>Reasoning<span id="main-reasoning"></span></label>
+          </div>
+          <div id="main-model-metadata" class="answer-model-metadata"></div>
+          <h3>Fallback models</h3>
+          <p class="connection-muted">Rishi tries these models in order when it hits a usage limit.</p>
+          <label class="inline-switch"><input id="multiple-replies" type="checkbox"><span>Multiple replies</span></label>
+          <div id="fallback-models"></div>
+          <div class="answer-model-grid add-fallback-grid">
+            <select id="fallback-model" aria-label="Fallback model"></select><span id="fallback-reasoning"></span>
+          </div>
+          <button id="add-fallback" type="button">Add fallback model</button>
+          <p id="model-error" class="connection-message" role="status"></p>
+        </section>
+        <dialog id="connection-dialog" aria-labelledby="connection-heading">
+          <form id="connection-form" class="connection-form">
+            <h2 id="connection-heading">AI provider connection</h2>
+            <label>Provider type<select name="type"></select></label>
+            <label data-api-field>Account name<input name="accountName" autocomplete="off" maxlength="70" placeholder="For example, Gemini or Groq personal"></label>
+            <label data-api-field id="endpoint-field">API base URL<input name="base" type="url" autocomplete="off" placeholder="https://example.com/v1"></label>
+            <label data-api-field id="response-field" class="inline-switch"><input name="responses" type="checkbox"><span>Use Responses API</span></label>
+            <label data-api-field>API key<input name="key" type="password" autocomplete="off" maxlength="4096"></label>
+            <p id="connection-error" role="status"></p>
+            <div class="connection-actions"><button id="close-connection" type="button">Cancel</button><button class="primary" type="submit">Save connection</button></div>
+          </form>
+        </dialog>
         <label class="card setting">Transcription <select data-setting="engine"><option value="Sherpa">Sherpa-ONNX · Nemotron</option><option value="Whisper">Whisper Turbo</option></select></label>
+        <label class="card setting">Notes first, with background knowledge <input type="checkbox" data-setting="notesWithKnowledge"></label>
         <label class="card setting">Enable web search <input type="checkbox" data-setting="search"></label>
         <label class="card setting overlays"><span>Show floating windows<small>Some macOS screen-sharing apps can capture these windows.</small></span><input type="checkbox" data-setting="overlays"></label>
       </section>
@@ -106,13 +145,14 @@
   </template>
   <template id="transcript">
     <section class="transcript" aria-label="Live transcript">
-      <header><span class="mark" aria-hidden="true"></span>Live transcript</header>
+      <header><span class="mark" aria-hidden="true"></span><span id="transcript-label">Live transcript</span></header>
       <p class="transcript-words">Waiting for speech…</p>
+      <textarea class="transcript-input" aria-label="Edit transcript" placeholder="Press Enter to answer the edit" hidden></textarea>
     </section>
   </template>
   <template id="sticky">
     <section class="sticky">
-      <header><strong>✧ &nbsp; Rishi</strong><span class="answer-status">Answer</span><button aria-label="Close answer" id="close">×</button></header>
+      <header><strong>✧ &nbsp; Rishi</strong><span class="sticky-model" hidden></span><span class="answer-status">Answer</span><button aria-label="Close answer" id="close">×</button></header>
       <article class="answer-content"></article>
       <footer><button id="cancel" hidden>Cancel</button><button id="copy">Copy</button><button id="history">Open Answers</button></footer>
     </section>
