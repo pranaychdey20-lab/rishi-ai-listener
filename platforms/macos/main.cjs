@@ -407,8 +407,8 @@ async function ask(source, prepare, { replace = '' } = {}) {
       documents.contextFor(notes, question, questions, allowVisuals);
     const request = image ? 'Read the attached screenshot and answer the visible questions. Say if an essential part is unreadable.'
       : source === 'Typed' ? question : 'Answer this question transcribed from speech. Flag unclear numbers or technical terms.\n' + question;
-    const prompt = request + (questions ? '\n\nEarlier questions:\n' + questions : '') +
-      (excerpts ? '\n\nEarlier answer excerpts:\n' + excerpts : '') +
+    const prompt = request + (!context.presentation && questions ? '\n\nEarlier questions:\n' + questions : '') +
+      (!context.presentation && excerpts ? '\n\nEarlier answer excerpts:\n' + excerpts : '') +
       (context.excerpts ? '\n\n' + (inventory ? 'Available documents:\n' : 'Relevant document excerpts:\n') + context.excerpts : '') +
       (prefs.notesWithKnowledge && context.excerpts ? '\nUse these documents first. Label any background knowledge needed to fill a gap.' : '') +
       (prefs.search ? '\nKeep private documents and conversation out of web search queries.' : '');

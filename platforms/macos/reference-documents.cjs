@@ -31,9 +31,15 @@ async function importDocument(filename, library, run, reader) {
       stored = id + '.jpg';
       text = await run(reader, ['--image', filename, path.join(library, stored)], signal);
     } else if (ext === '.pptx') {
-      const xml = await run('/usr/bin/unzip', ['-p', filename, 'ppt/slides/slide*.xml'], signal);
-      text = [...xml.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map(match => match[1]
+      const entries = (await run('/usr/bin/unzip', ['-Z1', filename], signal)).split(/\r?\n/)
+        .filter(item => /^ppt\/slides\/slide\d+\.xml$/.test(item))
+        .sort((a, b) => +a.match(/\d+/)[0] - +b.match(/\d+/)[0]);
+      if (!entries.length) throw new Error('No slides were found.');
+      const xml = await run('/usr/bin/unzip', ['-p', filename, ...entries], signal);
+      const paragraphs = value => [...value.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map(match => match[1]
         .replace(/&(?:amp|lt|gt|quot|apos);/g, entity => ({ '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'" })[entity])).join('\n');
+      const slideXml = [...xml.matchAll(/<p:sld\b[\s\S]*?<\/p:sld>/g)];
+      text = slideXml.length === entries.length ? slideXml.map((slide, i) => 'Slide ' + (i + 1) + '\n' + paragraphs(slide[0])).join('\n') : paragraphs(xml);
     } else if (documents.includes(ext.slice(1))) text = await readFile(filename, 'utf8');
     else throw new Error('This file type is unavailable.');
     if (!pages && !stored && !text.trim()) throw new Error('No readable text was found.');
@@ -118,7 +124,73 @@ function sectionExcerpt(section) {
   return paragraphs.join('\n\n');
 }
 
+const deckWords = /\b(slides?|presentation|deck|powerpoint)\b/i;
+const deckOverview = /\b(script|slides|deck|list|outline|overview|summary|summari[sz]e|available|all|each|every)\b/i;
+const slideRange = /\bslides?\s+(\d{1,5})(?:\s*(?:to|through|[-–])\s*(\d{1,5}))?\b|\b(first|last)\s+slide\b/i;
+const deckBoilerplate = /\b(presentation|slides?|deck|powerpoint|prep\s*note|speaking|script|brief|available|write|show|list|there|pdf|docx|pptx)\b/gi;
+const speakingScript = /^[ \t]*(?:[A-Z]\.\s*)?(?:[\w-]+[ \t]+){0,4}(?:talk|speaking script)[^\r\n]*\r?\n([\s\S]*?)(?=^[ \t]*[A-Z]\.[ \t]+|(?![\s\S]))/im;
+const deckTerms = value => terms(value.replaceAll('_', ' ').replace(deckBoilerplate, ' '));
+function clipDeckText(value, limit) {
+  if (value.length <= limit) return value;
+  if (limit === 0) return '';
+  const at = value.lastIndexOf(' ', limit - 1);
+  return value.slice(0, at > limit * .75 ? at : limit).trimEnd() + '…';
+}
+
+function presentationContext(notes, question, previous) {
+  if (!deckWords.test(question)) return null;
+  const range = question.match(slideRange);
+  if (!range && !deckOverview.test(question)) return null;
+  const current = deckTerms(question), prior = deckTerms(previous);
+  const decks = notes.flatMap(note => {
+    const extension = path.extname(note.name).toLowerCase(), name = path.basename(note.name, extension);
+    const slides = extension === '.pdf' && note.pages && deckWords.test(name.replace(/[_-]/g, ' ')) ? note.pages :
+      extension === '.pptx' ? (note.text || '').split(/^[ \t]*Slide[ \t]+\d+[ \t]*\r?$/im).slice(1) : [];
+    if (!slides.length) return [];
+    const words = deckTerms(name);
+    return [{ note, slides, words, key: name.toLowerCase() + '|' + slides.length,
+      direct: [...words].filter(word => current.has(word)).length, prior: [...words].filter(word => prior.has(word)).length }];
+  }).sort((a, b) => b.direct - a.direct || b.prior - a.prior);
+  const distinct = decks.filter((item, index) => decks.findIndex(deck => deck.key === item.key) === index);
+  const [best, next] = distinct;
+  if (!best) return null;
+  if (next && best.direct === next.direct && best.prior === next.prior)
+    return 'Multiple presentation decks match. Ask which deck to use: ' + distinct.slice(0, 5).map(item => item.note.name).join(', ') + '.';
+
+  const count = best.slides.length;
+  const first = range ? +(range[1] || (range[3]?.toLowerCase() === 'last' ? count : 1)) : 1;
+  const last = range ? +(range[2] || first) : count;
+  if (first < 1 || last > count || first > last)
+    return best.note.name + ' has ' + count + ' slides. The requested slide or range is outside this deck.';
+
+  const brief = /\b(brief|short|list|outline|script|available)\b/i.test(question);
+  const perSlide = Math.min(first === last ? 3700 : brief ? 460 : 720, Math.floor(12000 / (last - first + 1)));
+  const items = [
+    '[' + best.note.name + ' · actual deck · ' + count + ' slides]',
+    'The actual deck controls slide count, titles, order, and what appears on slides. Use matching speaking notes for spoken wording. If asked for the slide list, give every requested slide in order, even when the script groups adjacent slides.'
+  ];
+  for (let i = first; i <= last; i++) {
+    const body = (best.slides[i - 1] || '').replace(/\s+/g, ' ').trim();
+    items.push('Slide ' + i + ': ' + (body ? clipDeckText(body, perSlide) : '(no selectable text)'));
+  }
+  if (first < last && /\b(script|talk|speak\w*)\b/i.test(question)) {
+    const prep = notes.filter(note => /\.(docx|md|txt)$/i.test(note.name)).flatMap(note => {
+      const text = note.text || '', head = text.slice(0, 800);
+      const overlap = [...deckTerms(head)].filter(word => best.words.has(word)).length;
+      const talk = text.match(speakingScript)?.[1], declared = head.match(/\b(\d{1,5})\s+slides\b/i);
+      return overlap && talk && slideRange.test(talk) && (!declared || +declared[1] === count) ?
+        [{ note, talk, overlap, declared: Boolean(declared) }] : [];
+    }).sort((a, b) => Number(b.declared) - Number(a.declared) || b.overlap - a.overlap)[0];
+    if (prep) items.push('', '[' + prep.note.name + ' · brief speaking notes]', clipDeckText(prep.talk.trim(), 2600));
+  }
+  return items.join('\n');
+}
+
 function contextFor(notes, question, previous, allowVisuals) {
+  const presentation = presentationContext(notes, question, previous);
+  if (presentation !== null && (!allowVisuals || !wantsImage.test(question)))
+    return { excerpts: presentation, visuals: [], presentation: true };
+
   const wanted = terms(question), history = terms(previous);
   const lower = question.toLowerCase();
   const pagesRequested = Array.from(lower.matchAll(/\bpage\s+(\d+)\b/g), match => Number(match[1]));
@@ -174,7 +246,7 @@ function contextFor(notes, question, previous, allowVisuals) {
     used += size;
     if (selected.length === 4) break;
   }
-  const excerpts = selected.join('\n\n');
+  const excerpts = presentation ?? selected.join('\n\n');
   if (!allowVisuals) return { excerpts, visuals: [] };
   const explicit = wantsImage.test(question);
   const compare = /\b(compare|both|side.by.side)\b/i.test(question);
@@ -198,7 +270,7 @@ function contextFor(notes, question, previous, allowVisuals) {
     seen.add(key);
     return true;
   }).slice(0, compare ? 2 : 1);
-  return { excerpts, visuals };
+  return { excerpts, visuals, presentation: presentation !== null };
 }
 
 async function renderVisuals(items, library, folder, reader, run, signal) {

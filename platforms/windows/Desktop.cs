@@ -525,9 +525,14 @@ namespace Margin
                             string ignore = earlier == null ? "" : earlier.Question;
                             string history = Library.QuestionContext(session, question, ignore);
                             string priorAnswers = settings.IncludeAnswersInContext ? library.AnswerContext(session, question, id) : "";
-                            string context = notes.Length == 0 ? "" : await Task.Run(() => Library.Context(notes, question, history), job.Token);
+                            var sources = await Task.Run(() =>
+                            {
+                                string presentation = Library.PresentationContext(notes, question, history);
+                                return new { Text = presentation ?? Library.Context(notes, question, history), Presentation = presentation != null };
+                            }, job.Token);
                             if (!Current(job)) return;
-                            main = await AnswerWithRoutes(job, settings, source, question, context, history, priorAnswers, screenshot, notes);
+                            main = await AnswerWithRoutes(job, settings, source, question, sources.Text, sources.Presentation ? "" : history,
+                                sources.Presentation ? "" : priorAnswers, screenshot, notes);
                             if (!Current(job)) return;
                         }
                         string body = local ?? main.Body;

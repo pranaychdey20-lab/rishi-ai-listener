@@ -88,6 +88,21 @@ namespace Margin
                 !lectureContext.Contains("Old feedback example") && !lectureContext.Contains("Start of the next section") &&
                 !lectureContext.Contains("eigenproblem") && !lectureContext.Contains("LECTURE ROADMAP"),
                 "A matched lecture topic must use its full section without pulling in the roadmap or neighboring sections.");
+            var deck = new Note { Name = "Example_Presentation.pdf", PdfPages = Enumerable.Range(1, 17)
+                .Select(i => new PdfReferencePage { Number = i, Text = "Actual topic " + i }).ToArray() };
+            var prep = new Note { Name = "Example_PrepNote.docx",
+                Text = "Example project. Deck has 17 slides.\nA. Two-minute talk\n[Slide 1] Start the talk.\n[Slide 17] Close the talk.\nB. Slide-by-slide notes" };
+            var stale = new Note { Name = "Example_Speaking_Script.docx",
+                Text = "Example deck has 15 slides.\nA. Two-minute talk\n[Slide 1] Wrong version.\n[Slide 15] End.\nB. Other notes" };
+            var references = new[] { deck, stale, prep };
+            string overview = Library.PresentationContext(references, "Write the presentation script in a brief way, then the slides available there.", "Undamped free vibration");
+            Require(overview.Contains("17 slides") && Enumerable.Range(1, 17).All(i => overview.Contains("Slide " + i + ": Actual topic " + i)) &&
+                overview.Contains("Close the talk.") && !overview.Contains("Wrong version") && !overview.Contains("Undamped"),
+                "A whole-deck question must cover every real slide and use only the matching speaking notes.");
+            string single = Library.PresentationContext(references, "What is on slide 15?", "");
+            Require(single.Contains("Slide 15: Actual topic 15") && !single.Contains("Slide 14:") &&
+                Library.PresentationContext(references, "How does the spring oscillate?", "") == null,
+                "A single-slide lookup or unrelated question must not include the whole deck.");
             var notesOnly = new Settings { AnswerPrompt = "Use only my notes." };
             string guidance = Providers.AnswerInstructions(notesOnly);
             Require(guidance.Contains("even if the notes lack a worked example") &&
