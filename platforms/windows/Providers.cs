@@ -130,7 +130,8 @@ namespace Margin
         internal static string AnswerInstructions(Settings settings)
         {
             if (settings.ProbeInstructions != null) return settings.ProbeInstructions;
-            return Instructions + AnswerPreferences(settings);
+            string preferences = AnswerPreferences(settings).Trim();
+            return preferences.Length == 0 ? Instructions : preferences + "\n\n" + Instructions;
         }
 
         private static string AnswerPreferences(Settings settings)
@@ -302,8 +303,8 @@ namespace Margin
                     var startOptions = new Dictionary<string, object>
                     {
                         { "cwd", work }, { "approvalPolicy", "never" }, { "sandbox", "read-only" }, { "ephemeral", true },
-                        { "baseInstructions", settings.ProbeInstructions ?? Instructions },
-                        { "developerInstructions", settings.ProbeInstructions == null ? AnswerPreferences(settings) : "" }
+                        { "baseInstructions", AnswerInstructions(settings) },
+                        { "developerInstructions", "" }
                     };
                     if (!string.IsNullOrWhiteSpace(settings.Model)) startOptions["model"] = settings.Model.Trim();
                     int startId = connection.NextId();

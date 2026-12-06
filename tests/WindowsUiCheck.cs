@@ -53,6 +53,31 @@ namespace Margin
             {
                 Require(error.Message.Contains("Select Groq API"), "The wrong provider must be reported before sending the request.");
             }
+            var notes = new[] {
+                new Note { Name = "Kinematics.pdf", Text = string.Concat(Enumerable.Repeat("Robot kinematics maps joint angles to end-effector position. ", 140)) },
+                new Note { Name = "Worked equations.md", Text = "Kinematics also uses the law of cosines to relate the links." },
+                new Note { Name = "Coordinate frames.txt", Text = "Kinematics needs a fixed coordinate frame and consistent units." },
+                new Note { Name = "Music.pdf", Text = "A concert can be recorded in stereo." }
+            };
+            string coverage = Library.Context(notes, "Explain robot kinematics from the documents");
+            Require(coverage.Contains("Kinematics.pdf") && coverage.Contains("Worked equations.md") &&
+                coverage.Contains("Coordinate frames.txt") && !coverage.Contains("Music.pdf") && coverage.Length <= 6500,
+                "Relevant excerpts must cover several documents within the context budget.");
+            Require(Library.Context(notes, "Calculate compound interest on 2400 at 7 percent").Length == 0,
+                "An unrelated document must not be sent for a new calculation.");
+            var formulaNote = new Note { Name = "Robot maths.pdf",
+                Text = "Module 2: Kinematics\nTopic: Dynamics\nSubtopic: Kinetic energy\n" +
+                    string.Concat(Enumerable.Repeat("Joint mechanics and frame definitions. ", 60)) +
+                    "\nPage 12\n" + string.Concat(Enumerable.Repeat("Mass and velocity definitions. ", 23)) + "\nKinetic energy formula: E = 0.5 m v squared." };
+            string formulaContext = Library.Context(new[] { formulaNote }, "Use the kinetic energy formula");
+            Require(formulaContext.Contains("[Robot maths.pdf · page 12 · Module 2: Kinematics › Topic: Dynamics › Subtopic: Kinetic energy]"),
+                "A formula found later in a document needs its visible module, topic, subtopic, and page.");
+            var notesOnly = new Settings { AnswerPrompt = "Use only my notes." };
+            string guidance = Providers.AnswerInstructions(notesOnly);
+            Require(guidance.Contains("even if the notes lack a worked example") &&
+                guidance.Contains("[filename · module › topic › subtopic]") &&
+                guidance.Contains("formula, substitutions, calculation steps, and final result") && guidance.Contains("Use only my notes."),
+                "The problem-solving guidance must accompany the user's saved answer preferences.");
             var taps = new TapTracker();
             Require(taps.Key(164, true, 10) == null && taps.Key(164, false, 45) == RishiShortcuts.Defaults()["listen"],
                 "Left Alt must toggle listening on release.");

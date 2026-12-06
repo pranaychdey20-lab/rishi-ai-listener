@@ -368,39 +368,70 @@ namespace Margin
             public int Offset, Score, Index;
         }
 
+        private static readonly Regex ReferenceHeadings = new Regex(
+            @"(?im)^[ \t]*(?:Page[ \t]+(?<page>\d+)[ \t]*\r?$|(?<markdown>#{1,6})[ \t]+(?<title>[^\r\n]{1,100})\r?$|" +
+            @"(?<section>module|unit|chapter|lecture|section|topic|subtopic)[ \t]*(?:[:–—-][ \t]*|[ \t]+(?:[0-9]+(?:\.[0-9]+)*|[ivxlcdm]+)\b)[^\r\n]{0,90}\r?$)",
+            RegexOptions.Compiled);
+
+        private static string ReferenceLocation(string text, int offset)
+        {
+            string page = "";
+            var headings = new string[6];
+            for (Match item = ReferenceHeadings.Match(text); item.Success && item.Index <= offset; item = item.NextMatch())
+            {
+                if (item.Groups["page"].Success) { page = "page " + item.Groups["page"].Value; continue; }
+                string section = item.Groups["section"].Value.ToLowerInvariant();
+                int level = item.Groups["markdown"].Success ? item.Groups["markdown"].Length - 1
+                    : section == "subtopic" ? 2 : section == "topic" || section == "section" ? 1 : 0;
+                headings[level] = item.Groups["title"].Success ? item.Groups["title"].Value.Trim() : item.Value.Trim();
+                Array.Clear(headings, level + 1, headings.Length - level - 1);
+            }
+            var source = new List<string>();
+            if (page.Length > 0) source.Add(page);
+            string trail = string.Join(" › ", headings.Where(title => !string.IsNullOrWhiteSpace(title)).Take(3));
+            if (trail.Length > 0) source.Add(trail);
+            return source.Count == 0 ? "" : " · " + string.Join(" · ", source);
+        }
+
         public static string Context(Note[] notes, string question, string history = "")
         {
-            var terms = new HashSet<string>(Words.Matches(question.ToLowerInvariant()).Cast<Match>().Select(match => match.Value).Where(word => !StopWords.Contains(word)));
-            const int budget = 6500;
+            const int budget = 6500, maxExcerpts = 4, step = 1300, size = 1500;
+            var terms = new HashSet<string>(Words.Matches(question.ToLowerInvariant()).Cast<Match>()
+                .Select(match => match.Value).Where(word => word.Any(char.IsLetter) && !StopWords.Contains(word)));
             var prior = new HashSet<string>(Words.Matches(history.ToLowerInvariant()).Cast<Match>()
-                .Select(match => match.Value).Where(word => !StopWords.Contains(word)));
+                .Select(match => match.Value).Where(word => word.Any(char.IsLetter) && !StopWords.Contains(word)));
+            if (terms.Count == 0 && prior.Count == 0) return "";
             var chunks = new List<Excerpt>();
             for (int index = 0; index < notes.Length; index++)
             {
                 Note note = notes[index];
-                var nameWords = Words.Matches(note.Name.ToLowerInvariant()).Cast<Match>()
-                    .Sum(match => terms.Contains(match.Value) ? 4 : prior.Contains(match.Value) ? 1 : 0);
-                for (int start = 0; start < note.Text.Length; start += 1700)
+                var nameWords = Words.Matches(Path.GetFileNameWithoutExtension(note.Name).ToLowerInvariant()).Cast<Match>()
+                    .Select(match => match.Value).Distinct().Sum(word => terms.Contains(word) ? 4 : prior.Contains(word) ? 1 : 0);
+                for (int start = 0; start < note.Text.Length; start += step)
                 {
-                    int length = Math.Min(1940, note.Text.Length - start);
+                    int length = Math.Min(size, note.Text.Length - start);
                     string content = note.Text.Substring(start, length);
                     int score = nameWords + Words.Matches(content.ToLowerInvariant()).Cast<Match>()
                         .Select(match => match.Value).Distinct().Sum(word => terms.Contains(word) ? 3 : prior.Contains(word) ? 1 : 0);
-                    chunks.Add(new Excerpt { Name = note.Name, Text = content, Offset = start, Index = index, Score = score });
+                    if (score > 0) chunks.Add(new Excerpt { Name = note.Name, Text = content, Offset = start, Index = index, Score = score });
+                    if (start + length == note.Text.Length) break;
                 }
             }
-            var selected = new List<Excerpt>();
-            int used = 0;
             var ranked = chunks.OrderByDescending(c => c.Score).ThenBy(c => c.Offset).ToArray();
-            var best = ranked.Where(c => c.Score > 0).Take(4).ToArray();
-            foreach (Excerpt chunk in best.Length == 0 ? ranked.Take(1) : best)
+            var firstPerDocument = ranked.GroupBy(c => c.Index).Select(group => group.First());
+            var selected = new List<string>();
+            int used = 0;
+            foreach (Excerpt chunk in firstPerDocument.Concat(ranked).Distinct())
             {
-                if (used + chunk.Text.Length + chunk.Name.Length + 30 > budget) continue;
-                selected.Add(chunk);
-                used += chunk.Text.Length + chunk.Name.Length + 30;
+                string location = ReferenceLocation(notes[chunk.Index].Text, chunk.Offset);
+                string excerpt = "[" + chunk.Name + location + "]\n" + chunk.Text;
+                int length = excerpt.Length + (selected.Count == 0 ? 0 : 2);
+                if (used + length > budget) continue;
+                selected.Add(excerpt);
+                used += length;
+                if (selected.Count == maxExcerpts) break;
             }
-            return string.Join("\n\n", selected.OrderBy(c => c.Index).ThenBy(c => c.Offset)
-                .Select(c => "[" + c.Name + " · excerpt " + (c.Offset / 1700 + 1) + "]\n" + c.Text));
+            return string.Join("\n\n", selected);
         }
     }
 }

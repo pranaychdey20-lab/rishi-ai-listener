@@ -97,7 +97,7 @@ function createModelSettings({ settings, load, save, tools, work, keychain, noti
 
   async function run(route, options) {
     const account = get(route.id);
-    const style = [options.instructions, options.answerPrompt].filter(Boolean).join('\n\n');
+    const style = [options.answerPrompt, options.instructions].filter(Boolean).join('\n\n');
     const model = findModel(account, route.model);
     const effort = options.probe ?
       cliTypes.includes(account.type) && (!model?.efforts || model.efforts.includes('low')) ? 'low' : 'default'

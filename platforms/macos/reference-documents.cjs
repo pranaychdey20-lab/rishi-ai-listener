@@ -5,7 +5,7 @@ const { randomUUID } = require('node:crypto');
 const pictures = new Set(['.png', '.jpeg', '.jpg', '.bmp', '.tiff', '.tif']);
 const documents = ['pdf', 'docx', 'doc', 'pptx', 'md', 'txt', 'csv', 'tsv', ...Array.from(pictures, item => item.slice(1))];
 const ignored = new Set('what which where when would could should does from this these those with they have there their about explain show tell please using image diagram screenshot page picture document notes answer figure visual'.split(' '));
-const terms = text => new Set((text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || []).filter(word => !ignored.has(word)));
+const terms = text => new Set((text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || []).filter(word => !ignored.has(word) && /\p{L}/u.test(word)));
 const wantsImage = /\b(diagrams?|pictures?|images?|photos?|charts?|graphs?|figures?|visuals?|scanned|illustrations?|pages?)\b/i;
 
 async function importDocument(filename, library, run, reader) {
@@ -44,6 +44,24 @@ async function importDocument(filename, library, run, reader) {
   }
 }
 
+function referenceLocation(note, page, offset) {
+  const headings = [];
+  const extract = (text, end) => {
+    for (const found of text.slice(0, end).matchAll(/^[ \t]*(?:(#{1,6})[ \t]+([^\r\n]{1,100})|(module|unit|chapter|lecture|section|topic|subtopic)[ \t]*(?:[:–—-][ \t]*|[ \t]+(?:[0-9]+(?:\.[0-9]+)*|[ivxlcdm]+)\b)[^\r\n]{0,90})\r?$/gim)) {
+      const section = found[3]?.toLowerCase();
+      const level = found[1] ? found[1].length - 1 : section === 'subtopic' ? 2 : section === 'section' || section === 'topic' ? 1 : 0;
+      headings[level] = found[2]?.trim() || found[0].trim();
+      headings.length = level + 1;
+    }
+  };
+  if (page) {
+    for (let n = 0; n < page - 1; n++) extract(note.pages[n], note.pages[n].length);
+    extract(note.pages[page - 1], offset);
+  } else extract(note.text || '', offset);
+  const trail = headings.filter(Boolean).slice(0, 3).join(' › ');
+  return (page ? ' · page ' + page : '') + (trail ? ' · ' + trail : '');
+}
+
 function contextFor(notes, question, previous, allowVisuals) {
   const wanted = terms(question), history = terms(previous);
   const lower = question.toLowerCase();
@@ -56,21 +74,41 @@ function contextFor(notes, question, previous, allowVisuals) {
     const set = terms(source);
     return Array.from(from).reduce((sum, token) => sum + Number(set.has(token)), 0);
   };
+  const pdfCount = pagesRequested.length ? notes.filter(item => item.pages).length : 0;
   const entries = notes.flatMap(note => {
     const direct = named(note);
-    const titleScore = score(note.name);
-    const chunks = Array.isArray(note.pages) ? note.pages.map((text, i) => ({ text, page: i + 1 })) :
-      (note.text?.match(/[\s\S]{1,2400}/g) || ['']).map(text => ({ text, page: 0 }));
-    return chunks.map(({ text, page }) => {
-      const explicitPage = pagesRequested.includes(page) && (direct || notes.filter(item => item.pages).length === 1);
+    const titleScore = score(path.basename(note.name, path.extname(note.name)));
+    const pages = Array.isArray(note.pages) ? note.pages.map((text, i) => ({ text, page: i + 1 })) :
+      [{ text: note.text || '', page: 0 }];
+    const chunks = pages.flatMap(({ text, page }) => {
+      const parts = [];
+      for (let offset = 0; ; offset += 1300) {
+        parts.push({ text: text.slice(offset, offset + 1500), page, offset, pageLength: text.length });
+        if (offset + 1500 >= text.length) break;
+      }
+      return parts;
+    });
+    return chunks.map(({ text, page, offset, pageLength }) => {
+      const explicitPage = pagesRequested.includes(page) && (direct || pdfCount === 1);
       const relevance = score(text);
-      return { note, text, page, direct, explicitPage, titleScore, relevance,
+      return { note, text, page, offset, pageLength, direct, explicitPage, titleScore, relevance,
         rank: (explicitPage ? 100 : 0) + (direct ? 30 : 0) + titleScore * 3 + relevance * 4 + Math.min(3, score(text, history)) };
     });
   }).sort((a, b) => b.rank - a.rank);
   const textEntries = entries.filter(item => item.rank > 0 && item.text);
-  const excerpts = textEntries.slice(0, 6).map(item =>
-    item.note.name + (item.page ? ', page ' + item.page : '') + '\n' + item.text.slice(0, 2100)).join('\n\n');
+  const bestByDocument = new Map();
+  for (const entry of textEntries) if (!bestByDocument.has(entry.note.id)) bestByDocument.set(entry.note.id, entry);
+  const selected = [];
+  let used = 0;
+  for (const item of new Set([...bestByDocument.values(), ...textEntries])) {
+    const excerpt = '[' + item.note.name + referenceLocation(item.note, item.page, item.offset) + ']\n' + item.text;
+    const size = excerpt.length + (selected.length ? 2 : 0);
+    if (used + size > 6500) continue;
+    selected.push(excerpt);
+    used += size;
+    if (selected.length === 4) break;
+  }
+  const excerpts = selected.join('\n\n');
   if (!allowVisuals) return { excerpts, visuals: [] };
   const explicit = wantsImage.test(question);
   const compare = /\b(compare|both|side.by.side)\b/i.test(question);
@@ -83,7 +121,7 @@ function contextFor(notes, question, previous, allowVisuals) {
     const topical = item.relevance > 0 || item.titleScore > 0 || item.direct;
     if (!topical) return false;
     if (explicit) return item.direct || item.relevance > 0 || item.titleScore > 0;
-    return !textMatch && (!item.page || item.text.length < 100) && (item.direct || item.titleScore > 0);
+    return !textMatch && (!item.page || item.pageLength < 100) && (item.direct || item.titleScore > 0);
   }).filter(item => {
     const key = item.note.id + ':' + item.page;
     if (seen.has(key)) return false;

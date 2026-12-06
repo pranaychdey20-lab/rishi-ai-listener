@@ -227,7 +227,7 @@ async function answer({ provider, model, effort, prompt, instructions, images = 
   } else {
     text = await useCodex(tools, work, search, signal, async conn => {
       const thread = await rpc(conn, 'thread/start', { cwd, approvalPolicy: 'never', sandbox: 'read-only', ephemeral: true,
-        baseInstructions: instructions || 'Answer directly.', developerInstructions: instructions || 'Answer directly.',
+        baseInstructions: instructions || 'Answer directly.', developerInstructions: '',
         ...(model ? { model } : {}) }, signal);
       const threadId = thread.thread.id;
       const input = [{ type: 'text', text: prompt, text_elements: [] }, ...images.map(image => ({ type: 'localImage', path: image }))];
