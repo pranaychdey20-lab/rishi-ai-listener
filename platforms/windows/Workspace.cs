@@ -593,8 +593,27 @@ namespace Margin
             caption.Margin = new Thickness(0, 0, 0, 8);
             View.Put(grid, caption);
             var body = new AnswerView();
-            body.Render(item.Body);
+            string displayedAnswer = item.Body;
+            body.Render(displayedAnswer);
             View.Put(grid, body, 1);
+            Button copy = null;
+            copy = View.Button("Copy", () =>
+            {
+                try
+                {
+                    Clipboard.SetText(displayedAnswer);
+                    copy.Content = "Copied";
+                }
+                catch (System.Runtime.InteropServices.ExternalException)
+                {
+                    MessageBox.Show(this, "The clipboard is busy. Try Copy again.", "Copy answer");
+                }
+            });
+            AutomationProperties.SetName(copy, "Copy answer");
+            copy.ToolTip = "Copy the full reply, including Markdown and LaTeX.";
+            copy.IsEnabled = !string.IsNullOrWhiteSpace(displayedAnswer);
+            copy.MinWidth = 74;
+            copy.Margin = new Thickness(0, 0, 8, 0);
             if (item.Comparisons != null && item.Comparisons.Length > 0)
             {
                 var picks = new ComboBox { Margin = new Thickness(0, 5, 0, 0),
@@ -603,7 +622,10 @@ namespace Margin
                 picks.SelectionChanged += (sender, args) =>
                 {
                     if (picks.SelectedIndex < 0) return;
-                    body.Render(picks.SelectedIndex == 0 ? item.Body : item.Comparisons[picks.SelectedIndex - 1].Body);
+                    displayedAnswer = picks.SelectedIndex == 0 ? item.Body : item.Comparisons[picks.SelectedIndex - 1].Body;
+                    body.Render(displayedAnswer);
+                    copy.Content = "Copy";
+                    copy.IsEnabled = !string.IsNullOrWhiteSpace(displayedAnswer);
                 };
                 var header = new StackPanel();
                 grid.Children.Remove(caption);
@@ -611,10 +633,9 @@ namespace Margin
                 header.Children.Add(picks);
                 View.Put(grid, header);
             }
-            var footer = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 9, 0, 0) };
+            var footer = new DockPanel { Margin = new Thickness(0, 9, 0, 0) };
             reopenButton = View.Button("Open sticky note", () => desktop.OpenAnswer(item));
             reopenButton.IsEnabled = !desktop.Busy;
-            footer.Children.Add(reopenButton);
             var delete = View.Button("Delete", () =>
             {
                 if (MessageBox.Show(this, "Delete this answer from history?", "Delete answer", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
@@ -623,6 +644,10 @@ namespace Margin
             }, "Quiet");
             DockPanel.SetDock(delete, Dock.Right);
             footer.Children.Add(delete);
+            var actions = new WrapPanel();
+            actions.Children.Add(copy);
+            actions.Children.Add(reopenButton);
+            footer.Children.Add(actions);
             View.Put(grid, footer, 2);
             if (Providers.IsAudioSource(item.Source) && !string.IsNullOrWhiteSpace(item.Question))
             {

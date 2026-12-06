@@ -6,7 +6,7 @@ const pictures = new Set(['.png', '.jpeg', '.jpg', '.bmp', '.tiff', '.tif']);
 const documents = ['pdf', 'docx', 'doc', 'pptx', 'md', 'txt', 'csv', 'tsv', ...Array.from(pictures, item => item.slice(1))];
 const ignored = new Set('what which where when would could should does from this these those with they have there their about explain show tell please using image diagram screenshot page picture document notes answer figure visual'.split(' '));
 const terms = text => new Set((text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || []).filter(word => !ignored.has(word) && /\p{L}/u.test(word)));
-const wantsImage = /\b(diagrams?|pictures?|images?|photos?|charts?|graphs?|figures?|visuals?|scanned|illustrations?|pages?)\b/i;
+const wantsImage = /\b(diagrams?|pictures?|images?|photos?|charts?|graphs?|figures?|visuals?|scanned|illustrations?|pages?|boards?|frames?)\b/i;
 
 async function importDocument(filename, library, run, reader) {
   if ((await stat(filename)).size > 25 * 1024 * 1024) throw new Error('File is larger than 25 MB.');
@@ -62,6 +62,62 @@ function referenceLocation(note, page, offset) {
   return (page ? ' · page ' + page : '') + (trail ? ' · ' + trail : '');
 }
 
+const lectureIndex = new WeakMap();
+const lectureHeading = /^[ \t]*(?:\d+\.[ \t]+)?(Lecture[ \t]+\d+)[ \t]*[—–:-][ \t]*([^()\r\n]+(?:\r?\n[^\r\n()]{1,100})?)[ \t]*\(\d{1,2}:\d{2}(?::\d{2})?\)[ \t]*\r?$/gim;
+const figureCaption = /\bfig(?:ure)?\.?[ \t]*\d+[ \t]*[·.:\-—–]/i;
+const lectureAction = /\b(how|solv\w*|deriv\w*|methods?|steps?|boards?|frames?|work(?:ed|ing)?)\b/i;
+
+function lectureTerms(value) {
+  const result = terms(value);
+  for (const word of ['solving', 'solve', 'reading', 'finding', 'calculating', 'deriving', 'method', 'methods']) result.delete(word);
+  return result;
+}
+
+function indexLectures(note) {
+  const sections = [];
+  let section;
+  function add(page, text) {
+    if (section && text.trim()) section.passages.push({ page, text: text.trim() });
+  }
+  note.pages.forEach((text, index) => {
+    let start = 0;
+    for (const heading of text.matchAll(lectureHeading)) {
+      add(index + 1, text.slice(start, heading.index));
+      const title = heading[2].trim().replace(/\s+/g, ' ');
+      section = { label: heading[1] + ' › ' + title, terms: lectureTerms(title), passages: [] };
+      sections.push(section);
+      start = heading.index + heading[0].length;
+    }
+    add(index + 1, text.slice(start));
+  });
+  return sections.filter(section => section.passages.length);
+}
+
+function focusedLecture(note, question, wanted, pagesRequested) {
+  if (!note.pages || wanted.size < 2 || pagesRequested.length || /\b(compare|versus|vs)\b/i.test(question)) return;
+  if (!lectureIndex.has(note)) lectureIndex.set(note, indexLectures(note));
+  return lectureIndex.get(note).filter(section => section.terms.size > 1 && [...section.terms].every(word => wanted.has(word)))
+    .sort((a, b) => b.terms.size - a.terms.size)[0];
+}
+
+function sectionExcerpt(section) {
+  const paragraphs = [];
+  let remaining = 3900;
+  for (const { page, text } of section.passages) {
+    const label = '[page ' + page + ']\n';
+    remaining -= label.length + 2;
+    if (remaining < 80) break;
+    let clipped = text;
+    if (text.length > remaining) {
+      const boundary = text.lastIndexOf(' ', remaining - 1);
+      clipped = text.slice(0, boundary > remaining - 100 ? boundary : remaining) + '…';
+    }
+    paragraphs.push(label + clipped);
+    remaining -= clipped.length;
+  }
+  return paragraphs.join('\n\n');
+}
+
 function contextFor(notes, question, previous, allowVisuals) {
   const wanted = terms(question), history = terms(previous);
   const lower = question.toLowerCase();
@@ -75,8 +131,18 @@ function contextFor(notes, question, previous, allowVisuals) {
     return Array.from(from).reduce((sum, token) => sum + Number(set.has(token)), 0);
   };
   const pdfCount = pagesRequested.length ? notes.filter(item => item.pages).length : 0;
+  const sectionTerms = lectureTerms(question);
   const entries = notes.flatMap(note => {
     const direct = named(note);
+    const section = focusedLecture(note, question, sectionTerms, pagesRequested);
+    if (section) {
+      const first = section.passages[0].page;
+      const last = section.passages.at(-1).page;
+      const label = ' · ' + section.label + ' · ' + (first === last ? 'page ' + first : 'pages ' + first + '–' + last);
+      const board = section.passages.find(part => figureCaption.test(part.text));
+      return [{ note, text: sectionExcerpt(section), label, board, direct, relevance: section.terms.size,
+        rank: 1000 + section.terms.size }];
+    }
     const titleScore = score(path.basename(note.name, path.extname(note.name)));
     const pages = Array.isArray(note.pages) ? note.pages.map((text, i) => ({ text, page: i + 1 })) :
       [{ text: note.text || '', page: 0 }];
@@ -101,7 +167,7 @@ function contextFor(notes, question, previous, allowVisuals) {
   const selected = [];
   let used = 0;
   for (const item of new Set([...bestByDocument.values(), ...textEntries])) {
-    const excerpt = '[' + item.note.name + referenceLocation(item.note, item.page, item.offset) + ']\n' + item.text;
+    const excerpt = '[' + item.note.name + (item.label || referenceLocation(item.note, item.page, item.offset)) + ']\n' + item.text;
     const size = excerpt.length + (selected.length ? 2 : 0);
     if (used + size > 6500) continue;
     selected.push(excerpt);
@@ -114,7 +180,11 @@ function contextFor(notes, question, previous, allowVisuals) {
   const compare = /\b(compare|both|side.by.side)\b/i.test(question);
   const textMatch = textEntries.some(item => item.relevance > 0 && item.text.length > 60);
   const seen = new Set();
+  const boardRequested = explicit || lectureAction.test(question);
+  const namedNotes = notes.filter(named);
   const visuals = entries.filter(item => {
+    if (namedNotes.length && !namedNotes.includes(item.note)) return false;
+    if (item.label) return Boolean(item.note.stored && item.board && boardRequested);
     if (!item.note.stored || (!item.page && !item.note.stored.endsWith('.jpg'))) return false;
     if (item.explicitPage) return true;
     if (item.page && pagesRequested.length) return false;
@@ -122,7 +192,7 @@ function contextFor(notes, question, previous, allowVisuals) {
     if (!topical) return false;
     if (explicit) return item.direct || item.relevance > 0 || item.titleScore > 0;
     return !textMatch && (!item.page || item.pageLength < 100) && (item.direct || item.titleScore > 0);
-  }).filter(item => {
+  }).map(item => item.board ? { ...item, page: item.board.page } : item).filter(item => {
     const key = item.note.id + ':' + item.page;
     if (seen.has(key)) return false;
     seen.add(key);

@@ -118,7 +118,9 @@ function showHistory(answers) {
       const details = document.createElement('details'), label = document.createElement('summary'), content = document.createElement('div');
       label.textContent = item.provider;
       content.className = 'answer-content';
-      details.append(label, content);
+      const copy = button('Copy', () => api.copy(item.body));
+      copy.setAttribute('aria-label', 'Copy answer from ' + item.provider);
+      details.append(label, content, copy);
       details.ontoggle = () => { if (details.open && !content.hasChildNodes()) window.marginRenderAnswer(content, item.body); };
       comparisons.append(details);
     }

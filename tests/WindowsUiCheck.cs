@@ -72,6 +72,22 @@ namespace Margin
             string formulaContext = Library.Context(new[] { formulaNote }, "Use the kinetic energy formula");
             Require(formulaContext.Contains("[Robot maths.pdf · page 12 · Module 2: Kinematics › Topic: Dynamics › Subtopic: Kinetic energy]"),
                 "A formula found later in a document needs its visible module, topic, subtopic, and page.");
+            var lecturePages = new[] {
+                new PdfReferencePage { Number = 2, Text = "LECTURE ROADMAP\n3. Lecture 45 — Solving undamped free vibration" },
+                new PdfReferencePage { Number = 7, Text = "Old feedback example.\n3. LECTURE 45 — SOLVING UNDAMPED FREE VIBRATION (14:01)\nRemove applied force and damping." },
+                new PdfReferencePage { Number = 8, Text = "Divide the remaining equation by mass and try an exponential." },
+                new PdfReferencePage { Number = 9, Visual = true, Text = "Use Euler's formula on the two imaginary roots.\nFIG 1 · 03:34 — Board derivation." },
+                new PdfReferencePage { Number = 10, Text = "The final solution is the sum of a sine and a cosine.\n4. LECTURE 45 — READING AMPLITUDE AND PHASE (17:56)\nStart of the next section." },
+                new PdfReferencePage { Number = 148, Text = "Undamped free vibration eigenproblem for many coordinates." }
+            };
+            var lecture = new Note { Name = "Robotics.pdf", PdfPages = lecturePages,
+                Text = string.Join("\n", lecturePages.Select(page => page.Text)) };
+            string lectureContext = Library.Context(new[] { lecture }, "Tell me about solving undamped free vibration and the methods.");
+            Require(lectureContext.Contains("pages 7–10") && lectureContext.Contains("try an exponential") &&
+                lectureContext.Contains("Euler's formula") && lectureContext.Contains("sum of a sine and a cosine") &&
+                !lectureContext.Contains("Old feedback example") && !lectureContext.Contains("Start of the next section") &&
+                !lectureContext.Contains("eigenproblem") && !lectureContext.Contains("LECTURE ROADMAP"),
+                "A matched lecture topic must use its full section without pulling in the roadmap or neighboring sections.");
             var notesOnly = new Settings { AnswerPrompt = "Use only my notes." };
             string guidance = Providers.AnswerInstructions(notesOnly);
             Require(guidance.Contains("even if the notes lack a worked example") &&

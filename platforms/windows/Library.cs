@@ -364,7 +364,7 @@ namespace Margin
 
         private sealed class Excerpt
         {
-            public string Name, Text;
+            public string Name, Text, Location;
             public int Offset, Score, Index;
         }
 
@@ -402,9 +402,17 @@ namespace Margin
                 .Select(match => match.Value).Where(word => word.Any(char.IsLetter) && !StopWords.Contains(word)));
             if (terms.Count == 0 && prior.Count == 0) return "";
             var chunks = new List<Excerpt>();
+            var lectureTerms = LectureTopicTerms(question);
             for (int index = 0; index < notes.Length; index++)
             {
                 Note note = notes[index];
+                var lecture = FocusedLecture(note, question, lectureTerms);
+                if (lecture != null)
+                {
+                    chunks.Add(new Excerpt { Name = note.Name, Text = lecture.Read(), Location = " · " + lecture.Label,
+                        Index = index, Score = 1000 + lecture.Terms.Count });
+                    continue;
+                }
                 var nameWords = Words.Matches(Path.GetFileNameWithoutExtension(note.Name).ToLowerInvariant()).Cast<Match>()
                     .Select(match => match.Value).Distinct().Sum(word => terms.Contains(word) ? 4 : prior.Contains(word) ? 1 : 0);
                 for (int start = 0; start < note.Text.Length; start += step)
@@ -423,7 +431,7 @@ namespace Margin
             int used = 0;
             foreach (Excerpt chunk in firstPerDocument.Concat(ranked).Distinct())
             {
-                string location = ReferenceLocation(notes[chunk.Index].Text, chunk.Offset);
+                string location = chunk.Location ?? ReferenceLocation(notes[chunk.Index].Text, chunk.Offset);
                 string excerpt = "[" + chunk.Name + location + "]\n" + chunk.Text;
                 int length = excerpt.Length + (selected.Count == 0 ? 0 : 2);
                 if (used + length > budget) continue;

@@ -30,6 +30,8 @@ Powered by existing large language models through API and CLI integrations, Rish
 
 ## 🌟 New in Rishi 2
 
+**v2.2.1 improves answers from lecture PDFs.** When a question matches a timestamped lecture section, Rishi follows that section across pages. Vision-capable models can use the relevant board figure for derivation questions. Saved replies can be copied from Answers.
+
 **v2.2 improves answers from your references.** Rishi looks for useful passages across documents within the same context budget. Ask a new maths problem and it applies the relevant methods, shows the calculation, and adds a short citation beside document-sourced formulas with the filename and any available module, topic, and subtopic.
 
 **AI providers** is where you connect accounts and find working models. **Answering models** is where you choose who answers. The new settings and reference features are available on Windows, Apple silicon, and Intel Macs as of v2.1.0.
@@ -67,7 +69,7 @@ Download the one-file installer for your system from the [latest release](https:
 
 The installer fetches the **latest build** and sets up PDF import, Codex, Claude Code, Whisper, and Nemotron during installation. Windows users can add the optional Parakeet model in Settings. Each download stays with the app and is verified before use.
 
-**Already using Rishi?** Open **Settings → Check for updates**. Rishi updates the current folder and reopens when setup finishes. It keeps your notes, answers, settings, saved keys, and downloaded models. Updating from one of the three previous releases uses a changed-files patch when one matches your installation. For **v2.2.0**, those versions are **v1.2.0**, **v2.0.0**, and **v2.1.0**. The same release includes the full installer for new installations and for copies that cannot use the patch. If your version predates the update button, quit Rishi and run the latest installer once. For a portable copy without an installer shortcut, pass its existing folder as the first argument to the Windows or macOS installer.
+**Already using Rishi?** Open **Settings → Check for updates**. Rishi updates the current folder and reopens when setup finishes. It keeps your notes, answers, settings, saved keys, and downloaded models. Updating from one of the three previous releases uses a changed-files patch when one matches your installation. For **v2.2.1**, those versions are **v2.0.0**, **v2.1.0**, and **v2.2.0**. The same release includes the full installer for new installations and for copies that cannot use the patch. If your version predates the update button, quit Rishi and run the latest installer once. For a portable copy without an installer shortcut, pass its existing folder as the first argument to the Windows or macOS installer.
 
 - **Windows:** double-click the `.cmd`. Rishi installs to `%LOCALAPPDATA%\Rishi` with Start menu and Desktop shortcuts.
 - **macOS:** in Terminal run `chmod +x ~/Downloads/Rishi-Setup-Mac.command && ~/Downloads/Rishi-Setup-Mac.command`. Rishi installs to `~/Applications/Rishi`.

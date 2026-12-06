@@ -27,7 +27,7 @@ namespace Margin
     internal sealed partial class Library
     {
         private static readonly Regex VisualQuestion = new Regex(
-            @"\b(images?|figures?|diagrams?|charts?|graphs?|photos?|pictures?|scans?|illustrations?|visuals?)\b",
+            @"\b(images?|figures?|diagrams?|charts?|graphs?|photos?|pictures?|scans?|illustrations?|visuals?|boards?|frames?)\b",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex PageNumber = new Regex(@"\bpage\s+(\d{1,6})\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
@@ -206,6 +206,8 @@ try {
             if (named.Length > 0) visual = named;
             int pdfCount = visual.Count(note => note.PdfPages != null);
             var candidates = new List<ImageCandidate>();
+            var lectureTerms = LectureTopicTerms(question);
+            bool wantsLectureBoard = requested || LectureMethod.IsMatch(question);
             foreach (var note in visual)
             {
                 bool namedFile = named.Contains(note);
@@ -215,6 +217,13 @@ try {
                     int recognized = SearchTerms(note.Text ?? "").Count(terms.Contains);
                     if (namedFile || ((requested || !matchingText) && Math.Max(title, recognized) >= minimumMatches))
                         candidates.Add(new ImageCandidate { Note = note, Score = title * 4 + recognized * 3 + (namedFile ? 100 : 0) });
+                    continue;
+                }
+                var lecture = FocusedLecture(note, question, lectureTerms);
+                if (lecture != null && wantsLectureBoard)
+                {
+                    var board = LectureBoard(note, lecture);
+                    if (board != null) candidates.Add(board);
                     continue;
                 }
                 foreach (var page in note.PdfPages)
